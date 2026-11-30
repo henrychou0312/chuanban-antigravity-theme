@@ -10,11 +10,13 @@
     "metrics": true,
     "tokenAnalytics": true,
     "composerWaxSeal": true,
+    "perfShield": true,
     "contextMenu": true,
     "deadlockHealer": true,
     "coldBootHealer": true,
     "zoomShortcuts": true,
     "cdpAutoRelaunch": true,
+    "updateCheck": true,
     "customCss": true
   },
   "themeVars": {}

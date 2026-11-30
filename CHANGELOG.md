@@ -4,6 +4,39 @@
 
 ---
 
+## [v6.1.3-macos-hardened] - 2026-11-30
+
+> **适用平台**：仅限 **macOS（`darwin`）**（Antigravity `2.36.0+` / `2.35.x` / `2.34.0+`，向下完全兼容 `2.33.x` / `2.32.x` / `2.31.x` / `2.30.0`）  
+> **变更定位**：同步上游 [`Anarcadia/chuanban-antigravity-theme-patch`](https://github.com/Anarcadia/chuanban-antigravity-theme-patch) **`v6.0.7` ~ `v6.1.3`**（`b318277` ~ `89f2f7c`，28 个提交）全部 macOS 适用与跨平台更新（完整保留 macOS-only 精简架构与运行时安全加固；热升级源严格锁定本仓库 GitHub Releases 并强校验 `platform: "darwin"`；直接忽略 Windows / Linux / WSL2 及 `user/custom.js` 专属代码）
+
+### Added, Fixed & Optimized（`2.36.0` 全链路适配 + 草墨石砚/幽林深色七段式皮肤 + Blink 哈希分桶与六样式表冷热分片 + 本仓隔离事务性热升级 + Settings × Token 统计状态机根治）
+- **新增「🌱 草墨石砚 (`meadow`)」与「🌲 幽林深色 (`forest-night`)」现代扁平草木皮肤，外观切换栏升级为七段式自由日夜配对（`core/theme.css` / `core/runtime.js` / `core/daemon.mjs` / `install.mjs`，同步上游 `v6.1.0`）**：
+  - **🌱 草墨石砚 (`meadow`)**：主画布 `#FAFBF9` 铺设 `256×256` 无损不透明无缝细磨石灰石微肌理 WebP 位图（`0ms` 滤镜开销、100% Opaque 合成层），搭配 `#E9EDE9` 石砚青灰侧栏、`#386B4B` 森草绿主色、`#80C776` 亮草绿功能点缀与 `1px` 单层扁平输入框；对话正文切至 `Google Sans Flex`（`wdth: 100` / `slnt: -10`）+ 更纱黑体现代无衬线与 macOS 细腻活字润墨（粗体 `575` 光学补偿），代码与文件胶囊保持 `Anthropic Mono` 等宽；
+  - **🌲 幽林深色 (`forest-night`)**：暖松针炭黑画布 `#181B18` × 深苔侧栏 `#131614` × 实色浮层 `#202420` × 翠草绿主色 `#469155` / `#74CF7B`，强制 `backdrop-filter: none` 实色浮层，支持在「跟随系统」开启时与任意浅色预设自由日夜配对；同步写入 `localStorage['theme-preset-dark']` `'Default Dark'` 原生枚举掩码（防止卸载后宿主回退失灵），并为实时指标胶囊详情卡 `#ag-live-metrics-tooltip` 定制全绿色系视觉（`>= 90%` 极限阈值保持红色预警）；
+  - 外观切换栏扩展为 **`[ A | ✳️ | MO | 🌱 | 🌲 | 📖 | 🌙 ]`**，支持 `--preset meadow` / `--dark-preset forest-night` 安装参数与 `Swarm` 子帧及 Token 统计面板同步，新增 `assets/preview-meadow-workbench.png` 与 `assets/preview-forest-night-workbench.png` 实机预览。
+- **渲染管线减税重构：Blink 哈希分桶等价解包、六样式表冷热分片与 `modules.perfShield` 轻量护盾（`core/daemon.mjs` / `core/theme.css` / `core/runtime.js` / `install.mjs`，同步上游 `v6.1.2`）**：
+  - 守护进程新增 `optimizeCssForBlinkBuckets()` 构建期优化器（`:where()` 特异性借位 + 特异性恒等硬断言），将末尾无外层锚点的 `:is(...)` 安全展开至 Blink `tag_rules_` / `class_rules_` / `attr_rules_` 哈希桶并消除通配 `:is(*, ...)` 写法，大幅削减长会话样式重算开销；同步修复 `forest-night` macOS 润墨变量嵌套选择器缺陷并移除 `[data-markdown-root] *` 全子树通配规则；
+  - 将注入样式拆分为 6 张冷热隔离样式表：`#ag-font-faces`、`#ag-custom-fonts`（浅色核心，`native` 态首帧禁用）、`#ag-custom-fonts-dark`（浅色态 `disabled = true`，暗色态微任务同步唤醒）、`#ag-ui-widgets`（热路径胶囊）、`#ag-ui-widgets-settings`（外观与 Token 统计冷规则，仅设置弹窗开启时激活）与 `#ag-ui-widgets-ctxmenu`（仅右键浮窗开启时激活）；`rollback` 执行前自动调用旧守护 `daemon.mjs --cleanup-only` 清除全部托管样式表；
+  - 指标胶囊 `syncMetricsResizeObserver` 统一为 border-box 口径缓存与胶囊文本宽度缓存（随语言/预设/`themeVars` 切换自动失效）消除同步强制回流，`scheduleRouteCheck` 同帧同步 `data-ag-page-type`，`focusin` 采用 `WeakRef` 去重；
+  - 新增默认开启的 **`modules.perfShield: true`** 原版渲染轻量护盾（隔离 `status-loading-spinner` 布局、在 `document.hidden` 隐藏窗口暂停无限动画、将右侧分支副栏 `aux-pane-split` `500ms` 宽度重排收敛为 `200ms` 并在滑动期冻结胶囊搬移；实验性 `contain` 独立为默认关闭的 `modules.perfShieldContain: false`）。
+- **全面适配 Antigravity `2.36.0` 与 `2,371` 条零冲突词典（`core/i18n.json` / `core/theme.css` / `core/runtime.js` / `core/daemon.mjs`，同步上游 `v6.0.7` / #53）**：
+  - 词典零冲突扩充至 **`2,371` 条（`+143` 条）**：补齐内置 `/` 斜杠命令描述、`2.36.0` 模型配额面板、悬浮输入框、设置搜索、`Credentials` 凭据管理、`File/Zoom` 菜单（带菜单作用域守卫 `MENU_SCOPED_SHORT_WORDS`）、Git Worktree 分叉、侧栏 Agent 显隐、Feeds / 讨论串词条与 5 组零回溯动态模板；
+  - 修复 `2.36.0` 最大化副栏悬浮胶囊 `.agy-floating-composer-pill` 圆角裁切、展开框配色与分屏 `resolveBoxCascadeId` 会话 UUID 反查；针对 Tailwind v4 `@layer utilities` 的 `!bg-background/70` 优先级反转，在 `@layer base` 统一补齐消息气泡内联代码与 `.md-code-surface` 四套主题底色并开放 `--ag-bubble-*` 变量；将凭据作用域/域名、`@mention`、发言人及社区插件标准隔离属性（`[data-ag-plugin-ui]` / `[data-ag-no-i18n]` / `[data-ag-sb-ui]` / `[data-ag-quota-ui]`）纳入 `DEFAULT_EXCLUDE_I18N`（含旧配置自动迁移）与观察器快速旁路。
+- **新增本仓隔离的低频更新检测、外观面板一键热升级、`node install.mjs upgrade` 两阶段事务自举与确定性构建（`install.mjs` / `core/daemon.mjs` / `core/runtime.js` / `core/theme.css`，同步上游 `v6.0.7` / `v6.1.1` / #54 / #55）**：
+  - `install.mjs pack` 新增产出确定性（UTC `2026-01-01` 归一化时间戳 + `zip -q -X` + per-file SHA-256 验证）的轻量 `core-update-v<version>.zip` 与 `dist/latest.json`（含落盘自检与 `CHANGELOG.md` 亮点提取）；支持 SemVer 2.0 预发布版本号（`-rc.N`）精确排序及外观面板琥珀色 `RC 测试版` 徽标；
+  - 守护进程每 24 小时最多执行一次低频只读检测（支持 `modules.updateCheck: false` 关闭），在「系统设置 → 外观界面」底部新增版本提示行、「立即热升级」、「更新内容」抽屉与「忽略此版本」，并在侧栏 `Appearance / General` 显示红点提醒；
+  - `node install.mjs upgrade` 实现「阶段 A `--skip-service-restart` 仅替换 `core/` 并单次重注 → 阶段 B 强校验所有打开窗口精确版本正则 `-v<ver>-(stable|insiders)-<hash>[-disabled]` → 阶段 C 验活通过后落盘并按原部署模式刷新服务」事务闭环，校验失败时自动回滚（先写 `.cache/last-upgrade-result.json` 再恢复守护，确保首帧呈现红字失败原因，且绝不强杀重启 Antigravity），同时修复上游 `rollback` 中误调 `compareSemver` 应为 `compareFullSemver` 的缺陷并为 LaunchAgent 补齐 `AbandonProcessGroup: true`。
+- **根治系统设置「对话管理 → 展开明细」偶发误跳至「Token 统计」与 `2.36.0` Base UI 弹窗驻留缺陷（`core/runtime.js` / `core/theme.css`，同步上游 `v6.1.3`）**：
+  - 确立 DOM 单一事实源（`modal[data-ag-token-tab-active="1"]`），移除 `syncSettingsModal()` 用闭包变量 `tabActive` 反向覆写 DOM 的路径；将 `[data-ag-native-settings-scroll="1"]` 加入 `MODAL_FAST_SKIP_SEL` 跳过设置正文内部树展开重入；
+  - 对齐 Antigravity `2.36.0` Base UI 弹窗关闭态断言（排除 `[data-closed]` / `[data-ending-style]` / `[inert]` / `[hidden]`），同步监听关闭属性及时回收 `#ag-ui-widgets-settings` 冷样式表，并补齐 `document.hidden` 后台 `16ms` 定时器降级同步；
+  - 解耦全屏侧滑抽屉（`modalFullScreen`）与 `< 640px` 窄屏（`mobileLayout`）挂载生命周期，支持点击设置顶部搜索下拉 `<li role="option">` 或按 `Enter` 自动退出 Token 统计页（排除点击 `×` 清空按钮误退页），动态查询活动侧栏/弹窗并将无入口盲等超时从 `3500ms` 收紧至 `1200ms`。
+
+### Security & Ignored（本仓隔离安全加固与非 macOS / `custom.js` 项忽略）
+- **热升级源严格本仓隔离与平台强校验**：更新检查与 `node install.mjs upgrade` 仅允许从本仓库 GitHub Releases（`https://github.com/henrychou0312/chuanban-antigravity-theme/releases`，以及本地回环测试源）拉取 `latest.json` 与更新包，**明确拒绝上游 `Anarcadia/chuanban-antigravity-theme-patch/releases` 与第三方静态镜像 `img.chuanban.cc/themes/`**（避免误把上游未加固或非本仓包覆盖本安全加固版）；远端与暂存包均强制校验 `manifest.name === "chuanban-antigravity-theme-patch"`、`platform === "darwin"`、包级与 `core/*` 四件套双重 SHA-256、Zip-Slip 路径穿越与符号链接拦截；热升级全链路使用 `0700`/`0600` 属主独占权限，并完整保留用户的 `--no-service` 无常驻安装模式（绝不会在升级时擅自重新注册 LaunchAgent）。
+- **持续保留运行时安全基线并忽略 Windows / Linux / `custom.js` 专属项**：继续保持 `core/manifest.json` 启动与热重载 Fail-Closed SHA-256 强校验（`version: "6.1.3"`, `platform: "darwin"`）、零 `user/custom.js` / `new Function` / `window.__AG_PATCH_CTX__` 暴露（`pack` 白名单同样排除 `user/custom.js`）、零外部 Python 脚本与无 Shell `execFile` 外部桥接；直接忽略上游 `v6.0.7 ~ v6.1.3` 中全部 Windows / Linux / WSL2 专属代码（`data-ag-os`、`DETECTED_OS`、`IS_WIN`、`IS_MAC`、Windows DirectWrite/ClearType 零晕墨分支、`syncWinTitleBarOverlay`、`--custom-window-controls`、PowerShell / `schtasks` / `.NET ZipArchive` / `KillMode=process` / `systemctl` / Linux Insiders 路径探针及依赖 `user/custom.js` 的侧栏插件部署引导）。
+
+---
+
 ## [v6.0.6-macos-hardened] - 2026-11-27
 
 > **适用平台**：仅限 **macOS（`darwin`）**（Antigravity `2.35.2+` / `2.35.1` / `2.35.0` / `2.34.0+`，向下完全兼容 `2.33.x` / `2.32.x` / `2.31.x` / `2.30.0`）  
