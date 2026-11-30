@@ -3,7 +3,8 @@
  * chuanban-antigravity-theme-patch · macOS 专属一键安装、自检、CDP 接力重启、安全模式验证、打包与回滚 CLI (install.mjs)
  *
  * 支持子命令：
- *   node install.mjs install        [--channel auto|stable|insiders] [--preset native|morandi|absolutely|claude-desktop-purewhite|vintage-deep] [--dark-preset onyx|claude-warm] [--sync-user] [--with-launcher] [--no-service] [--target-dir <dir>]
+ *   node install.mjs install        [--channel auto|stable|insiders] [--preset native|morandi|absolutely|meadow|claude-desktop-purewhite|vintage-deep] [--dark-preset onyx|claude-warm|forest-night] [--sync-user] [--with-launcher] [--no-service] [--target-dir <dir>]
+ *   node install.mjs upgrade        [--check] [--dry-run] [--version <vX.Y.Z>] [--force] [--target-dir <dir>] [--manifest-url <url>]
  *   node install.mjs relaunch       [--channel auto|stable|insiders] [--force] [--target-dir <dir>]
  *   node install.mjs download-fonts [--dir <download-dir>] [--all] [--force] [--super-ttc] [--mirror <cloudflare-r2|github-release|google-drive>] [--mirror-order <csv>]
  *   node install.mjs install-fonts  --auto-download [--dir <download-dir>] [--all] [--force] [--super-ttc] [--mirror <cloudflare-r2|github-release|google-drive>] [--mirror-order <csv>]
@@ -13,7 +14,7 @@
  *   node install.mjs rollback       [--target-dir <dir>]
  *   node install.mjs uninstall      [--target-dir <dir>]
  *   node install.mjs build-manifest
- *   node install.mjs pack
+ *   node install.mjs pack           [--update-bundle]
  */
 
 import fs from 'node:fs';
@@ -23,7 +24,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { execSync, spawnSync } from 'node:child_process';
+import { execFile, execSync, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -44,12 +45,104 @@ const NOTION_GUIDE_URL = 'https://chuanban.notion.site/chuanban-antigravity-them
 const FEISHU_LANDING_URL = 'https://www.feishu.cn/wiki/EQyqwJEqmi1LH3k11tzcmkMHnYd';
 const FEISHU_FONT_MIRROR_URL = 'https://www.feishu.cn/wiki/V2lbwB8ykiLLXrkzY41cXjQ1nXc';
 const GITHUB_REPO_URL = 'https://github.com/henrychou0312/chuanban-antigravity-theme';
+const GITHUB_RELEASES_LATEST_URL = `${GITHUB_REPO_URL}/releases/latest`;
+const UPDATE_MANIFEST_MIRRORS = [
+  { id: 'github-release', url: `${GITHUB_REPO_URL}/releases/latest/download/latest.json` }
+];
 const UPSTREAM_REPO_URL = 'https://github.com/Anarcadia/chuanban-antigravity-theme-patch';
 const R2_FONT_MIRROR_BASE_URL = 'https://img.chuanban.cc/fonts/chuanban-suite';
 const GITHUB_FONT_MIRROR_TAG = 'fonts-sarasa-v1.0.43';
 const GITHUB_FONT_MIRROR_BASE_URL = `${UPSTREAM_REPO_URL}/releases/download/${GITHUB_FONT_MIRROR_TAG}`;
 const R2_SARASA_SPLIT_URL = `${R2_FONT_MIRROR_BASE_URL}/Windows-Sarasa-Split-SC-TTF-v1.0.43.zip`;
 const GITHUB_SARASA_SPLIT_URL = `${GITHUB_FONT_MIRROR_BASE_URL}/Windows-Sarasa-Split-SC-TTF-v1.0.43.zip`;
+
+function isLoopbackHttpUrl(urlStr) {
+  try {
+    const u = new URL(String(urlStr || '').trim());
+    return (
+      u.protocol === 'http:' &&
+      (u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function withManifestCacheBust(urlStr) {
+  try {
+    const u = new URL(String(urlStr || '').trim());
+    if (u.protocol !== 'https:') return urlStr;
+    u.searchParams.set('_cb', String(Math.floor(Date.now() / 60000)));
+    return u.toString();
+  } catch {
+    return urlStr;
+  }
+}
+
+function readActiveLoopbackUpdateTestConfig(targetDir = null) {
+  const validateOrigin = (raw) => {
+    const s = String(raw || '').trim().replace(/\/+$/, '');
+    const m = s.match(/^http:\/\/127\.0\.0\.1:(\d{4,5})$/);
+    if (!m) return null;
+    const port = Number(m[1]);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) return null;
+    return `http://127.0.0.1:${port}`;
+  };
+  const envOrigin = validateOrigin(process.env.AG_LOOPBACK_UPDATE_ORIGIN);
+  if (envOrigin) {
+    return {
+      origin: envOrigin,
+      ghManifestUrl: `${envOrigin}/gh/latest.json`,
+      ghLatestRedirectUrl: `${envOrigin}/gh/releases/latest`
+    };
+  }
+  if (!targetDir) return null;
+  try {
+    const cfgPath = path.join(targetDir, '.cache', 'loopback-update-test.json');
+    if (!fs.existsSync(cfgPath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    const fileOrigin = validateOrigin(parsed?.origin);
+    if (!fileOrigin) return null;
+    const now = Date.now();
+    const exp = Number(parsed?.expiresAt || 0);
+    if (!Number.isFinite(exp) || exp <= now || exp - now > 3600 * 1000) return null;
+    const srvPid = Number(parsed?.serverPid || 0);
+    if (srvPid > 0) {
+      try {
+        process.kill(srvPid, 0);
+      } catch (e) {
+        if (!e || e.code !== 'EPERM') return null;
+      }
+    }
+    return {
+      origin: fileOrigin,
+      ghManifestUrl: `${fileOrigin}/gh/latest.json`,
+      ghLatestRedirectUrl: `${fileOrigin}/gh/releases/latest`
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedUpdateUrl(urlStr, { allowLoopbackOrigin = null } = {}) {
+  try {
+    const u = new URL(String(urlStr || '').trim());
+    if (allowLoopbackOrigin && u.origin === allowLoopbackOrigin && isLoopbackHttpUrl(u.href)) {
+      return true;
+    }
+    if (u.protocol !== 'https:') return false;
+    if (
+      u.hostname === 'github.com' &&
+      (u.pathname === '/henrychou0312/chuanban-antigravity-theme/releases' ||
+        u.pathname.startsWith('/henrychou0312/chuanban-antigravity-theme/releases/'))
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 function buildGoogleDriveDirectUrl(fileId) {
   return `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`;
@@ -209,11 +302,18 @@ function buildManifest(baseDir = __dirname) {
       bytes: stat.size
     };
   }
+  const targetVersion = '6.1.3';
+  const daemonSrc = fs.readFileSync(path.join(coreDir, 'daemon.mjs'), 'utf8');
+  const escapedTargetVer = targetVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!new RegExp(`-v${escapedTargetVer}(?:-en)?['"]`).test(daemonSrc)) {
+    throw new Error(`core/daemon.mjs BASE_VERSION does not exactly match manifest version v${targetVersion}`);
+  }
   const manifest = {
     name: 'chuanban-antigravity-theme-patch',
-    version: '6.0.6',
+    version: targetVersion,
     platform: 'darwin',
     minNodeVersion: '22.0.0',
+    minAntigravityVersion: '2.34.0',
     fullMetricsNodeVersion: '22.13.0',
     distribution: {
       notionGuide: NOTION_GUIDE_URL,
@@ -226,31 +326,15 @@ function buildManifest(baseDir = __dirname) {
     files: entries
   };
   const manifestPath = path.join(coreDir, 'manifest.json');
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+  const nextManifestText = JSON.stringify(manifest, null, 2) + '\n';
+  const prevManifestText = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, 'utf8') : null;
+  if (prevManifestText !== nextManifestText) {
+    fs.writeFileSync(manifestPath, nextManifestText, 'utf8');
+  }
   return manifest;
 }
 
-function buildDistZip(baseDir = __dirname) {
-  const manifest = buildManifest(baseDir);
-  const distDir = path.join(baseDir, 'dist');
-  fs.mkdirSync(distDir, { recursive: true });
-  const zipName = `${manifest.name}-v${manifest.version}.zip`;
-  const zipPath = path.join(distDir, zipName);
-  if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
-
-  const includeItems = [
-    'LICENSE',
-    'SKILL.md',
-    'README.md',
-    'CHANGELOG.md',
-    'install.mjs',
-    '.gitattributes',
-    '.gitignore',
-    'core',
-    'user',
-    'assets'
-  ].filter((item) => fs.existsSync(path.join(baseDir, item)));
-
+function collectPackEntries(baseDir, includeItems) {
   const allowedUserFiles = new Set(['config.json', 'custom.css', 'i18n.override.json']);
   const skipNames = new Set(['.DS_Store']);
   const entriesToPack = [];
@@ -269,14 +353,49 @@ function buildDistZip(baseDir = __dirname) {
     }
   };
   for (const item of includeItems) {
-    collectEntries(item);
+    collectEntries(item.replace(/\\/g, '/'));
+  }
+  return entriesToPack;
+}
+
+function packAndVerifyZip(baseDir, zipPath, entriesToPack, manifest) {
+  const DETERMINISTIC_ZIP_EPOCH_SEC = 1767225600; // 2026-01-01T00:00:00Z
+  const zipName = path.basename(zipPath);
+  if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
+
+  const packStageDir = path.join(os.tmpdir(), `ag-pack-stage-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+  try {
+    const touchedDirs = new Set();
+    for (const item of entriesToPack) {
+      const dst = path.join(packStageDir, ...item.entry.split('/'));
+      const parent = path.dirname(dst);
+      fs.mkdirSync(parent, { recursive: true });
+      let curDir = parent;
+      while (curDir.startsWith(packStageDir) && curDir !== packStageDir) {
+        touchedDirs.add(curDir);
+        curDir = path.dirname(curDir);
+      }
+      fs.copyFileSync(item.abs, dst);
+      fs.chmodSync(dst, 0o644);
+      fs.utimesSync(dst, DETERMINISTIC_ZIP_EPOCH_SEC, DETERMINISTIC_ZIP_EPOCH_SEC);
+    }
+    const sortedDirs = [...touchedDirs].sort((a, b) => b.length - a.length);
+    for (const d of sortedDirs) {
+      fs.utimesSync(d, DETERMINISTIC_ZIP_EPOCH_SEC, DETERMINISTIC_ZIP_EPOCH_SEC);
+    }
+    fs.utimesSync(packStageDir, DETERMINISTIC_ZIP_EPOCH_SEC, DETERMINISTIC_ZIP_EPOCH_SEC);
+    const r = spawnSync('zip', ['-q', '-X', zipPath, ...entriesToPack.map((e) => e.entry)], {
+      cwd: packStageDir,
+      stdio: 'inherit',
+      env: { ...process.env, TZ: 'UTC' }
+    });
+    if (r.status !== 0) throw new Error('zip command failed');
+  } finally {
+    try {
+      fs.rmSync(packStageDir, { recursive: true, force: true });
+    } catch {}
   }
 
-  const r = spawnSync('zip', ['-q', zipPath, ...entriesToPack.map((e) => e.entry)], {
-    cwd: baseDir,
-    stdio: 'inherit'
-  });
-  if (r.status !== 0) throw new Error('zip command failed');
   // 逐文件校验 zip 内 core/* 的 SHA-256 与字节数与 manifest 完全一致，杜绝脏包发布
   for (const [name, meta] of Object.entries(manifest.files)) {
     const uz = spawnSync('unzip', ['-p', zipPath, `core/${name}`], { maxBuffer: 20 * 1024 * 1024 });
@@ -292,7 +411,133 @@ function buildDistZip(baseDir = __dirname) {
       );
     }
   }
-  return { zipPath, version: manifest.version, filesVerified: Object.keys(manifest.files).length };
+  const st = fs.statSync(zipPath);
+  return { zipPath, filename: zipName, bytes: st.size, sha256: sha256File(zipPath) };
+}
+
+function extractChangelogHighlights(baseDir, version) {
+  const clPath = path.join(baseDir, 'CHANGELOG.md');
+  if (!fs.existsSync(clPath)) return [];
+  try {
+    const lines = fs.readFileSync(clPath, 'utf8').split(/\r?\n/);
+    const cleanVer = String(version || '').replace(/^v/i, '');
+    const baseCleanVer = cleanVer.replace(/-[0-9A-Za-z.-]+$/, '');
+    let inSection = false;
+    const bullets = [];
+    for (const line of lines) {
+      if (/^##\s+\[/.test(line)) {
+        if (inSection) break;
+        if (
+          line.includes(`[v${cleanVer}]`) ||
+          line.includes(`[${cleanVer}]`) ||
+          line.includes(`[v${cleanVer}-`) ||
+          line.includes(`[v${baseCleanVer}]`) ||
+          line.includes(`[${baseCleanVer}]`) ||
+          line.includes(`[v${baseCleanVer}-`)
+        ) {
+          inSection = true;
+        }
+        continue;
+      }
+      if (!inSection) continue;
+      if (line.startsWith('- ')) {
+        const clean = line
+          .slice(2)
+          .replace(/\*\*([^*]+)\*\*/g, '$1')
+          .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+          .replace(/`([^`]+)`/g, '$1')
+          .replace(/[：:]\s*$/, '')
+          .trim();
+        if (clean) bullets.push(clean.length > 140 ? clean.slice(0, 137) + '...' : clean);
+        if (bullets.length >= 4) break;
+      }
+    }
+    return bullets;
+  } catch {
+    return [];
+  }
+}
+
+function buildDistZip(baseDir = __dirname, { updateBundleOnly = false } = {}) {
+  const manifest = buildManifest(baseDir);
+  const distDir = path.join(baseDir, 'dist');
+  fs.mkdirSync(distDir, { recursive: true });
+
+  const fullInclude = ['LICENSE', 'SKILL.md', 'README.md', 'CHANGELOG.md', 'install.mjs', '.gitattributes', '.gitignore', 'core', 'user', 'assets'].filter((item) =>
+    fs.existsSync(path.join(baseDir, item))
+  );
+  const slimInclude = ['LICENSE', 'SKILL.md', 'install.mjs', 'core', 'user'].filter((item) =>
+    fs.existsSync(path.join(baseDir, item))
+  );
+
+  let fullInfo = null;
+  if (!updateBundleOnly) {
+    const fullZipPath = path.join(distDir, `${manifest.name}-v${manifest.version}.zip`);
+    fullInfo = packAndVerifyZip(baseDir, fullZipPath, collectPackEntries(baseDir, fullInclude), manifest);
+  }
+
+  const updateZipName = `core-update-v${manifest.version}.zip`;
+  const updateZipPath = path.join(distDir, updateZipName);
+  const updateInfo = packAndVerifyZip(baseDir, updateZipPath, collectPackEntries(baseDir, slimInclude), manifest);
+
+  const tag = `v${manifest.version}`;
+  const latestPayload = {
+    schemaVersion: 1,
+    name: manifest.name,
+    platform: 'darwin',
+    channel: 'stable',
+    version: manifest.version,
+    releasedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    minNodeVersion: manifest.minNodeVersion || '22.0.0',
+    minAntigravityVersion: manifest.minAntigravityVersion || '2.34.0',
+    changelog: extractChangelogHighlights(baseDir, manifest.version),
+    coreUpdateBundle: {
+      filename: updateInfo.filename,
+      bytes: updateInfo.bytes,
+      sha256: updateInfo.sha256,
+      mirrors: [
+        { id: 'github-release', url: `${GITHUB_REPO_URL}/releases/download/${tag}/${updateInfo.filename}` }
+      ]
+    },
+    ...(fullInfo
+      ? {
+          fullBundle: {
+            filename: fullInfo.filename,
+            bytes: fullInfo.bytes,
+            sha256: fullInfo.sha256,
+            mirrors: [
+              { id: 'github-release', url: `${GITHUB_REPO_URL}/releases/download/${tag}/${fullInfo.filename}` }
+            ]
+          }
+        }
+      : {}),
+    fullReleaseUrl: `${GITHUB_REPO_URL}/releases/tag/${tag}`
+  };
+  const latestJsonPath = path.join(distDir, 'latest.json');
+  fs.writeFileSync(latestJsonPath, JSON.stringify(latestPayload, null, 2) + '\n', 'utf8');
+
+  // 自检门禁：确保落盘 latest.json 声明的 sha256 / bytes 与同目录产物 100% 一致
+  const checkJson = JSON.parse(fs.readFileSync(latestJsonPath, 'utf8'));
+  const diskUpdateSha = sha256File(updateZipPath);
+  if (checkJson.coreUpdateBundle?.sha256 !== diskUpdateSha || checkJson.coreUpdateBundle?.bytes !== updateInfo.bytes) {
+    throw new Error(`dist/latest.json coreUpdateBundle mismatch against ${updateZipName}`);
+  }
+  if (fullInfo) {
+    const diskFullSha = sha256File(fullInfo.zipPath);
+    if (checkJson.fullBundle?.sha256 !== diskFullSha || checkJson.fullBundle?.bytes !== fullInfo.bytes) {
+      throw new Error(`dist/latest.json fullBundle mismatch against ${fullInfo.filename}`);
+    }
+  }
+
+  return {
+    zipPath: fullInfo ? fullInfo.zipPath : updateInfo.zipPath,
+    ...(fullInfo ? { fullZipPath: fullInfo.zipPath, fullBytes: fullInfo.bytes } : {}),
+    updateZipPath: updateInfo.zipPath,
+    updateBytes: updateInfo.bytes,
+    latestJsonPath,
+    version: manifest.version,
+    filesVerified: Object.keys(manifest.files).length
+  };
 }
 
 function verifyCoreIntegrity(baseDir = __dirname) {
@@ -821,6 +1066,7 @@ async function inspectLiveWindow(portFileOrEnv, fallbackPort = 9222) {
   let selected = null;
   let firstHostCandidate = null;
   let firstNullCandidate = null;
+  const hostPages = [];
 
   for (const candidate of pages) {
     const rawState = await evaluatePageState(candidate);
@@ -834,9 +1080,9 @@ async function inspectLiveWindow(portFileOrEnv, fallbackPort = 9222) {
     const cleanState = { ...rawState };
     delete cleanState.__isHost;
     if (isHost) {
-      if (cleanState.hasStyle === true) {
+      hostPages.push({ targetId: candidate.id, title: candidate.title, state: cleanState });
+      if (!selected && cleanState.hasStyle === true) {
         selected = { page: candidate, state: cleanState };
-        break;
       }
       if (!firstHostCandidate) {
         firstHostCandidate = { page: candidate, state: cleanState };
@@ -848,12 +1094,14 @@ async function inspectLiveWindow(portFileOrEnv, fallbackPort = 9222) {
     selected = firstHostCandidate || firstNullCandidate;
   }
   if (!selected) {
-    return { reachable: true, port, pages: 0, reason: 'No active workbench page target' };
+    return { reachable: true, port, pages: 0, hostPages: [], reason: 'No active workbench page target' };
   }
 
   return {
     reachable: true,
     port,
+    pages: hostPages.length > 0 ? hostPages.length : 1,
+    hostPages,
     targetId: selected.page.id,
     title: selected.page.title,
     state: selected.state
@@ -944,9 +1192,9 @@ function ensureCdpLaunchers(channel = 'auto', options = {}) {
         '  <key>CFBundlePackageType</key>',
         '  <string>APPL</string>',
         '  <key>CFBundleShortVersionString</key>',
-        '  <string>6.0.6</string>',
+        '  <string>6.1.3</string>',
         '  <key>CFBundleVersion</key>',
-        '  <string>606</string>',
+        '  <string>613</string>',
         ...(iconBase ? ['  <key>CFBundleIconFile</key>', `  <string>${iconBase}</string>`] : []),
         '  <key>LSMinimumSystemVersion</key>',
         '  <string>12.0</string>',
@@ -1064,6 +1312,54 @@ function compareSemverTuples(a, b) {
   return 0;
 }
 
+function parseFullSemver(verStr) {
+  const cleaned = String(verStr || '')
+    .trim()
+    .replace(/-(?:en|stable|insiders|disabled)(?:-.*)?$/i, '')
+    .replace(/\+[0-9A-Za-z.-]+$/, '');
+  const m = cleaned.match(/(?:^|v)(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/i);
+  if (!m) return null;
+  return {
+    major: parseInt(m[1], 10),
+    minor: parseInt(m[2], 10),
+    patch: parseInt(m[3], 10),
+    prerelease: m[4] ? m[4].split('.') : []
+  };
+}
+
+function compareFullSemver(aStr, bStr) {
+  const a = parseFullSemver(aStr);
+  const b = parseFullSemver(bStr);
+  if (!a || !b) return 0;
+  if (a.major !== b.major) return a.major > b.major ? 1 : -1;
+  if (a.minor !== b.minor) return a.minor > b.minor ? 1 : -1;
+  if (a.patch !== b.patch) return a.patch > b.patch ? 1 : -1;
+  const preA = a.prerelease;
+  const preB = b.prerelease;
+  if (preA.length === 0 && preB.length === 0) return 0;
+  if (preA.length === 0) return 1; // 正式版严格大于同主次修预发布版 (6.1.1 > 6.1.1-rc.2)
+  if (preB.length === 0) return -1;
+  const len = Math.min(preA.length, preB.length);
+  for (let i = 0; i < len; i++) {
+    const sa = preA[i];
+    const sb = preB[i];
+    if (sa === sb) continue;
+    const numA = /^\d+$/.test(sa);
+    const numB = /^\d+$/.test(sb);
+    if (numA && numB) {
+      const na = parseInt(sa, 10);
+      const nb = parseInt(sb, 10);
+      if (na !== nb) return na > nb ? 1 : -1;
+    } else if (numA !== numB) {
+      return numA ? -1 : 1; // SemVer 2.0: numeric identifiers have lower precedence than non-numeric
+    } else {
+      return sa > sb ? 1 : -1;
+    }
+  }
+  if (preA.length !== preB.length) return preA.length > preB.length ? 1 : -1;
+  return 0;
+}
+
 function inspectSourceSync(sourceDir, targetDir) {
   if (isSameTargetPath(sourceDir, targetDir)) {
     return { sameDirectory: true, inSync: true, sourceOlder: false, outdatedFiles: [] };
@@ -1106,10 +1402,7 @@ function inspectSourceSync(sourceDir, targetDir) {
     if (fs.existsSync(srcInstaller) && fs.existsSync(dstInstaller) && sha256File(srcInstaller) !== sha256File(dstInstaller)) {
       outdatedFiles.push('install.mjs');
     }
-    const verCmp = compareSemverTuples(
-      extractBaseSemverTuple(srcManifest.version),
-      extractBaseSemverTuple(dstManifest.version)
-    );
+    const verCmp = compareFullSemver(srcManifest.version, dstManifest.version);
     const sourceOlder = verCmp < 0;
     return {
       sourceDir,
@@ -1174,6 +1467,7 @@ async function runDoctor() {
       modifiedFiles: integrity.modified,
       ...(sourceSync && !sourceSync.sameDirectory ? { sourceSync } : {})
     },
+    update: buildDoctorUpdateSection(targetDir, env),
     liveWindow: live
   };
 
@@ -1408,6 +1702,14 @@ function resolveStableNodeExecPath(execPath = process.execPath, home = os.homedi
   return execPath;
 }
 
+function hasInstalledLaunchAgent() {
+  const launchAgentsDir = path.join(os.homedir(), 'Library', 'LaunchAgents');
+  return (
+    fs.existsSync(path.join(launchAgentsDir, 'com.antigravity.customfont.plist')) ||
+    fs.existsSync(path.join(launchAgentsDir, 'com.antigravity.theme.plist'))
+  );
+}
+
 function registerSystemService(wrapperDaemon, targetDir) {
   const home = os.homedir();
   const serviceNodeExec = resolveStableNodeExecPath();
@@ -1445,6 +1747,8 @@ function registerSystemService(wrapperDaemon, targetDir) {
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
+    <true/>
+    <key>AbandonProcessGroup</key>
     <true/>
     <key>StandardOutPath</key>
     <string>${stdoutLog}</string>
@@ -1524,19 +1828,20 @@ async function runInstall() {
     'native',
     'morandi',
     'absolutely',
+    'meadow',
     'high-contrast',
     'claude-desktop-purewhite',
     'vintage-deep'
   ]);
-  const VALID_DARK_PRESETS = new Set(['onyx', 'claude-warm']);
+  const VALID_DARK_PRESETS = new Set(['onyx', 'claude-warm', 'forest-night']);
   if (preset && !VALID_LIGHT_PRESETS.has(preset)) {
     console.error(
-      `[ERROR] Invalid --preset "${preset}". Expected one of: native, morandi, absolutely, claude-desktop-purewhite, vintage-deep.`
+      `[ERROR] Invalid --preset "${preset}". Expected one of: native, morandi, absolutely, meadow, claude-desktop-purewhite, vintage-deep.`
     );
     process.exit(1);
   }
   if (darkPreset && !VALID_DARK_PRESETS.has(darkPreset)) {
-    console.error(`[ERROR] Invalid --dark-preset "${darkPreset}". Expected one of: onyx, claude-warm.`);
+    console.error(`[ERROR] Invalid --dark-preset "${darkPreset}". Expected one of: onyx, claude-warm, forest-night.`);
     process.exit(1);
   }
 
@@ -1652,8 +1957,10 @@ async function runInstall() {
     'i18n',
     'metrics',
     'tokenAnalytics',
+    'perfShield',
     'composerWaxSeal',
     'contextMenu',
+    'updateCheck',
     'deadlockHealer',
     'coldBootHealer',
     'zoomShortcuts',
@@ -1721,6 +2028,9 @@ async function runInstall() {
         manualStartCommand: `node ${JSON.stringify(realDaemon)}`,
         manualOnceCommand: `node ${JSON.stringify(realDaemon)} --once`
       };
+    } else if (hasFlag('--skip-service-restart')) {
+      // 热升级阶段 A 传入 --skip-service-restart 时先执行 --once 实机验活，验收通过后再由外层统一重启服务
+      serviceInfo = { skipped: true, reason: 'skip-service-restart' };
     } else {
       // 注册/更新 macOS LaunchAgent 自启服务
       serviceInfo = registerSystemService(wrapperDaemon, targetDir);
@@ -2304,6 +2614,7 @@ async function runRollback() {
   const targetDir = path.resolve(getArg('--target-dir', resolveDefaultTargetDir()));
   const isCustomSandboxTarget =
     hasFlag('--target-dir') && !isSameTargetPath(targetDir, defaultTarget) && !hasFlag('--register-service');
+  const skipServiceRestart = hasFlag('--skip-service-restart');
   const targetCore = path.join(targetDir, 'core');
   const targetPrev = path.join(targetDir, 'core.prev');
   const backupsDir = path.join(targetDir, 'backups');
@@ -2330,17 +2641,34 @@ async function runRollback() {
     process.exit(1);
   }
 
+  if (!isCustomSandboxTarget) {
+    if (!skipServiceRestart) {
+      stopRunningDaemonProcesses();
+    }
+    const outgoingDaemon = path.join(targetCore, 'daemon.mjs');
+    if (fs.existsSync(outgoingDaemon)) {
+      try {
+        spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', outgoingDaemon, '--cleanup-only'], {
+          stdio: 'ignore',
+          timeout: 8000
+        });
+      } catch {}
+    }
+  }
+
   fs.rmSync(targetCore, { recursive: true, force: true });
   copyDirRecursive(restoreSource, targetCore);
   tightenPermissions(targetCore);
 
-  // 重启守护进程并立即执行一次 --once 重新注入（沙箱 --target-dir 隔离模式下跳过全局服务干预）
+  // 重启守护进程并立即执行一次 --once 重新注入（沙箱 --target-dir / --skip-service-restart / --no-service 模式下跳过全局服务干预）
   const realDaemon = path.join(targetCore, 'daemon.mjs');
   if (!isCustomSandboxTarget) {
-    const uid = process.getuid ? process.getuid() : 501;
-    try {
-      execSync(`launchctl kickstart -k gui/${uid}/com.antigravity.customfont 2>/dev/null || launchctl kickstart -k gui/${uid}/com.antigravity.theme 2>/dev/null || true`);
-    } catch {}
+    if (!skipServiceRestart && hasInstalledLaunchAgent()) {
+      const uid = process.getuid ? process.getuid() : 501;
+      try {
+        execSync(`launchctl kickstart -k gui/${uid}/com.antigravity.customfont 2>/dev/null || launchctl kickstart -k gui/${uid}/com.antigravity.theme 2>/dev/null || true`);
+      } catch {}
+    }
     spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', realDaemon, '--once'], {
       stdio: 'inherit'
     });
@@ -2348,18 +2676,1368 @@ async function runRollback() {
 
   const env = await detectEnvironment('auto');
   const live = isCustomSandboxTarget ? { skipped: true, reason: 'custom-target-dir' } : await inspectLiveWindow(env);
+  let presetFallbackNote = null;
+  try {
+    const restoredManifest = JSON.parse(fs.readFileSync(path.join(targetCore, 'manifest.json'), 'utf8'));
+    const userCfgPath = path.join(targetDir, 'user', 'config.json');
+    if (fs.existsSync(userCfgPath) && compareFullSemver(restoredManifest.version || '0.0.0', '6.1.0') < 0) {
+      const ucfg = JSON.parse(fs.readFileSync(userCfgPath, 'utf8'));
+      if (ucfg && (ucfg.preset === 'meadow' || ucfg.darkPreset === 'forest-night')) {
+        presetFallbackNote =
+          'user/config.json retains v6.1.0 preset ("meadow"/"forest-night"); older core safely renders fallback ("morandi"/"onyx") until switched.';
+      }
+    }
+  } catch {}
   console.log(
     JSON.stringify(
       {
         ok: true,
         restoredFrom: restoreSource,
         restoredTo: targetCore,
+        ...(presetFallbackNote ? { presetFallbackNote } : {}),
         live
       },
       null,
       2
     )
   );
+}
+
+// ============================================================================
+// 2.6 更新缓存诊断、Fork 隔离清单探测与两阶段事务性自举热升级 (upgrade)
+// ============================================================================
+function getUpdateCheckCachePath(targetDir) {
+  return path.join(targetDir, '.cache', 'update-check.json');
+}
+
+function readUpdateCheckCache(targetDir) {
+  const p = getUpdateCheckCachePath(targetDir);
+  if (!fs.existsSync(p)) return null;
+  try {
+    const raw = fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatCliPathArg(filePath) {
+  const s = String(filePath || '');
+  return `"${s.replace(/(["\\$`])/g, '\\$1')}"`;
+}
+
+function atomicWritePrivateJsonSync(destPath, data) {
+  const dir = path.dirname(destPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(dir, 0o700);
+  } catch {}
+  const tmpPath = `${destPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  try {
+    writePrivateFileSync(tmpPath, JSON.stringify(data, null, 2) + '\n', 'utf8', 0o600);
+    fs.renameSync(tmpPath, destPath);
+  } catch {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+  }
+}
+
+function writeUpdateCheckCache(targetDir, data) {
+  atomicWritePrivateJsonSync(getUpdateCheckCachePath(targetDir), data);
+}
+
+function readInstalledCoreManifest(targetDir) {
+  const mp = path.join(targetDir, 'core', 'manifest.json');
+  if (!fs.existsSync(mp)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(mp, 'utf8').replace(/^\uFEFF/, ''));
+  } catch {
+    return null;
+  }
+}
+
+function isUpdateAvailableVersion(currentVer, candidateVer) {
+  const curParsed = parseFullSemver(currentVer);
+  const candParsed = parseFullSemver(candidateVer);
+  if (!curParsed || !candParsed) {
+    return Boolean(candidateVer && currentVer && String(candidateVer).replace(/^v/i, '') !== String(currentVer).replace(/^v/i, ''));
+  }
+  return compareFullSemver(candidateVer, currentVer) > 0;
+}
+
+function semverSatisfiesMin(currentVer, minVer) {
+  const cur = extractBaseSemverTuple(currentVer);
+  const min = extractBaseSemverTuple(minVer);
+  if (!cur || !min) return true;
+  return compareSemverTuples(cur, min) >= 0;
+}
+
+function buildDoctorUpdateSection(targetDir, env = null) {
+  const manifest = readInstalledCoreManifest(targetDir);
+  const current = manifest?.version ? String(manifest.version) : null;
+  let updateCheckEnabled = true;
+  const userCfgPath = path.join(targetDir, 'user', 'config.json');
+  if (fs.existsSync(userCfgPath)) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(userCfgPath, 'utf8').replace(/^\uFEFF/, ''));
+      if (cfg?.modules && typeof cfg.modules.updateCheck === 'boolean') {
+        updateCheckEnabled = cfg.modules.updateCheck;
+      }
+    } catch {}
+  }
+  const cache = readUpdateCheckCache(targetDir);
+  const latest = cache?.latestVersion ? String(cache.latestVersion) : null;
+  const dismissedVersion = cache?.dismissedVersion ? String(cache.dismissedVersion) : null;
+  const minAntigravityVersion =
+    typeof cache?.minAntigravityVersion === 'string' && cache.minAntigravityVersion.trim()
+      ? cache.minAntigravityVersion.trim()
+      : null;
+  const minNodeVersion =
+    typeof cache?.minNodeVersion === 'string' && cache.minNodeVersion.trim() ? cache.minNodeVersion.trim() : null;
+  const hostAppVersion = env?.appVersion || cache?.hostAppVersion || null;
+  const newer = Boolean(latest && current && isUpdateAvailableVersion(current, latest));
+  const hostCompatible = !minAntigravityVersion || !hostAppVersion || semverSatisfiesMin(hostAppVersion, minAntigravityVersion);
+  const nodeCompatible = !minNodeVersion || semverSatisfiesMin(process.versions.node, minNodeVersion);
+  const available = Boolean(newer && hostCompatible && nodeCompatible);
+  const dismissed = Boolean(available && dismissedVersion && dismissedVersion === latest);
+  return {
+    enabled: updateCheckEnabled,
+    current,
+    latest,
+    available,
+    incompatibleHost: Boolean(newer && !hostCompatible),
+    incompatibleNode: Boolean(newer && !nodeCompatible),
+    minAntigravityVersion,
+    minNodeVersion,
+    hostAppVersion,
+    dismissed,
+    checkedAt: cache?.checkedAt || null,
+    source: cache?.source || null,
+    releaseUrl: cache?.releaseUrl || GITHUB_RELEASES_LATEST_URL,
+    upgradeCommand: `node ${formatCliPathArg(path.join(targetDir, 'install.mjs'))} upgrade`
+  };
+}
+
+function hasProcessProxyEnv() {
+  return Boolean(
+    process.env.HTTPS_PROXY ||
+      process.env.https_proxy ||
+      process.env.HTTP_PROXY ||
+      process.env.http_proxy ||
+      process.env.ALL_PROXY ||
+      process.env.all_proxy
+  );
+}
+
+function execFileAsync(bin, cmdArgs, { timeoutMs = 8000, maxBuffer = 512 * 1024, signal = null } = {}) {
+  return new Promise((resolve) => {
+    const opts = { encoding: 'utf8', maxBuffer, timeout: timeoutMs };
+    if (signal) opts.signal = signal;
+    execFile(bin, cmdArgs, opts, (err, stdout) => {
+      const aborted = Boolean(
+        signal?.aborted || (err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'))
+      );
+      const code = err ? (typeof err.code === 'number' ? err.code : String(err.code || 'ERR')) : 0;
+      if (err) resolve({ ok: false, aborted, code, error: err.message || String(err), stdout: String(stdout || '') });
+      else resolve({ ok: true, aborted: false, code: 0, error: '', stdout: String(stdout || '') });
+    });
+  });
+}
+
+function combineAbortSignals(timeoutMs, externalSignal = null) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  return externalSignal ? AbortSignal.any([timeoutSignal, externalSignal]) : timeoutSignal;
+}
+
+async function fetchTextWithProxyFallback(
+  urlStr,
+  { timeoutSec = 8, maxBytes = 256 * 1024, signal = null } = {}
+) {
+  if (signal?.aborted) return { ok: false, aborted: true, error: 'aborted' };
+  const isLoopback = isLoopbackHttpUrl(urlStr);
+  const hasEnvProxy = !isLoopback && hasProcessProxyEnv();
+
+  let curlCode = null;
+  let curlErrorMsg = '';
+  try {
+    const curlArgs = ['-fsSL', '--connect-timeout', '5', '--max-time', String(timeoutSec), '--max-filesize', String(maxBytes)];
+    if (isLoopback) curlArgs.push('--noproxy', '*');
+    curlArgs.push(urlStr);
+    const cr = await execFileAsync('curl', curlArgs, {
+      timeoutMs: (timeoutSec + 3) * 1000,
+      maxBuffer: maxBytes + 64 * 1024,
+      signal
+    });
+    if (cr.ok && typeof cr.stdout === 'string' && cr.stdout.trim()) {
+      return { ok: true, text: cr.stdout, method: 'curl' };
+    }
+    if (cr.aborted || signal?.aborted) {
+      return { ok: false, aborted: true, error: 'aborted' };
+    }
+    if (cr.code === 22) {
+      return { ok: false, curlExitCode: 22, error: 'HTTP error (curl status 22)' };
+    }
+    curlCode = cr.code;
+    curlErrorMsg = cr.error || (typeof cr.code === 'number' ? `curl failed with exit code ${cr.code}` : String(cr.code));
+  } catch (e) {
+    curlCode = e?.code || 'ERR';
+    curlErrorMsg = String(e?.message || e);
+  }
+
+  if (hasEnvProxy && curlCode !== 'ENOENT') {
+    return { ok: false, error: curlErrorMsg || `curl failed with exit code ${curlCode}` };
+  }
+
+  try {
+    const res = await fetch(urlStr, {
+      redirect: 'follow',
+      signal: combineAbortSignals(timeoutSec * 1000, signal),
+      headers: { Accept: 'application/json, text/plain;q=0.9, */*;q=0.8' }
+    });
+    if (!res.ok) {
+      return { ok: false, httpStatus: res.status, error: `HTTP ${res.status}` };
+    }
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      return { ok: false, error: 'response_too_large' };
+    }
+    return { ok: true, text, method: 'node-fetch' };
+  } catch (err) {
+    const aborted = Boolean(signal?.aborted || err?.name === 'AbortError');
+    return { ok: false, ...(aborted ? { aborted: true } : {}), error: String(err?.message || err) };
+  }
+}
+
+async function resolveGithubLatestTagFallback({
+  timeoutSec = 8,
+  signal = null,
+  redirectUrlOverride = null,
+  allowLoopbackOrigin = null
+} = {}) {
+  if (signal?.aborted) return { ok: false, aborted: true, error: 'aborted' };
+  const targetLatestUrl = redirectUrlOverride || GITHUB_RELEASES_LATEST_URL;
+  const isLoopback = isLoopbackHttpUrl(targetLatestUrl);
+  const hasEnvProxy = !isLoopback && hasProcessProxyEnv();
+  let headerTarget = '';
+  let curlCode = null;
+  try {
+    const curlArgs = ['-sSI', '--connect-timeout', '5', '--max-time', String(timeoutSec)];
+    if (isLoopback) curlArgs.push('--noproxy', '*');
+    curlArgs.push(targetLatestUrl);
+    const cr = await execFileAsync('curl', curlArgs, {
+      timeoutMs: (timeoutSec + 3) * 1000,
+      signal
+    });
+    if (cr.aborted || signal?.aborted) {
+      return { ok: false, aborted: true, error: 'aborted' };
+    }
+    if (cr.ok && cr.stdout) {
+      headerTarget = String(cr.stdout);
+    }
+    curlCode = cr.code;
+  } catch (e) {
+    curlCode = e?.code || 'ERR';
+  }
+
+  let match = String(headerTarget).match(/\/releases\/tag\/(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/i);
+  if (!match && (isLoopback || !hasEnvProxy || curlCode === 'ENOENT')) {
+    try {
+      const res = await fetch(targetLatestUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: combineAbortSignals(timeoutSec * 1000, signal)
+      });
+      headerTarget = res.headers?.get?.('location') || res.url || '';
+      match = String(headerTarget).match(/\/releases\/tag\/(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/i);
+    } catch {}
+  }
+
+  if (!match) {
+    return { ok: false, error: `Unable to resolve GitHub latest tag from ${targetLatestUrl}` };
+  }
+  const tag = match[1].startsWith('v') ? match[1] : `v${match[1]}`;
+  const cleanVer = tag.replace(/^v/i, '');
+  const baseRepoUrl = allowLoopbackOrigin ? `${allowLoopbackOrigin}/gh` : GITHUB_REPO_URL;
+  return {
+    ok: true,
+    source: 'github-releases-redirect',
+    manifest: {
+      schemaVersion: 1,
+      name: 'chuanban-antigravity-theme-patch',
+      platform: 'darwin',
+      channel: 'stable',
+      version: cleanVer,
+      releasedAt: null,
+      minNodeVersion: '22.0.0',
+      changelog: [],
+      coreUpdateBundle: {
+        filename: `core-update-v${cleanVer}.zip`,
+        sha256: null,
+        mirrors: [
+          { id: 'github-release', url: `${baseRepoUrl}/releases/download/${tag}/core-update-v${cleanVer}.zip` },
+          { id: 'github-release-full', url: `${baseRepoUrl}/releases/download/${tag}/chuanban-antigravity-theme-patch-v${cleanVer}.zip` }
+        ]
+      },
+      fullReleaseUrl: `${GITHUB_REPO_URL}/releases/tag/${tag}`
+    }
+  };
+}
+
+function pickBestManifestResult(results) {
+  let best = null;
+  for (const item of results) {
+    if (!item || !item.manifest || typeof item.manifest.version !== 'string') continue;
+    if (!best) {
+      best = item;
+      continue;
+    }
+    const cmp = compareFullSemver(item.manifest.version, best.manifest.version);
+    if (cmp > 0) {
+      best = item;
+    } else if (cmp === 0) {
+      const tCur = Date.parse(item.manifest.releasedAt || '') || 0;
+      const tBest = Date.parse(best.manifest.releasedAt || '') || 0;
+      if (tCur > tBest) {
+        best = item;
+      }
+    }
+  }
+  return best;
+}
+
+async function fetchRemoteUpdateMetadata({
+  manifestUrlOverride = null,
+  requestedVersion = null,
+  preferredMirror = null,
+  currentVersion = null,
+  targetDir = null
+} = {}) {
+  const loopbackCfg = !manifestUrlOverride && !requestedVersion ? readActiveLoopbackUpdateTestConfig(targetDir) : null;
+  const allowLoopbackOrigin = manifestUrlOverride && isLoopbackHttpUrl(manifestUrlOverride)
+    ? new URL(manifestUrlOverride).origin
+    : loopbackCfg?.origin || null;
+
+  if (requestedVersion) {
+    const m = String(requestedVersion).trim().match(/^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$/i);
+    if (!m) {
+      return { ok: false, error: `Invalid --version "${requestedVersion}". Expected format like 6.1.3, v6.1.3, or 6.1.3-rc.1.` };
+    }
+    const cleanVer = m[1];
+    const tag = `v${cleanVer}`;
+    if (!manifestUrlOverride) {
+      return {
+        ok: true,
+        allowLoopbackOrigin: null,
+        source: 'explicit-version-tag',
+        manifest: {
+          schemaVersion: 1,
+          name: 'chuanban-antigravity-theme-patch',
+          platform: 'darwin',
+          channel: 'stable',
+          version: cleanVer,
+          minNodeVersion: '22.0.0',
+          changelog: [],
+          coreUpdateBundle: {
+            filename: `core-update-v${cleanVer}.zip`,
+            sha256: null,
+            mirrors: [
+              { id: 'github-release', url: `${GITHUB_REPO_URL}/releases/download/${tag}/core-update-v${cleanVer}.zip` },
+              { id: 'github-release-full', url: `${GITHUB_REPO_URL}/releases/download/${tag}/chuanban-antigravity-theme-patch-v${cleanVer}.zip` }
+            ]
+          },
+          fullReleaseUrl: `${GITHUB_REPO_URL}/releases/tag/${tag}`
+        }
+      };
+    }
+  }
+
+  const baseManifestMirrors = loopbackCfg
+    ? [{ id: 'github-release', url: loopbackCfg.ghManifestUrl }]
+    : UPDATE_MANIFEST_MIRRORS;
+
+  const candidateMirrors = manifestUrlOverride
+    ? [{ id: 'custom-manifest', url: manifestUrlOverride }]
+    : resolveAssetMirrors({ mirrors: baseManifestMirrors, url: baseManifestMirrors[0].url }, { preferredMirror });
+
+  const errors = [];
+  if (manifestUrlOverride) {
+    const m = candidateMirrors[0];
+    if (!isAllowedUpdateUrl(m.url, { allowLoopbackOrigin })) {
+      errors.push({ mirror: m.id, url: m.url, error: 'blocked_untrusted_manifest_url' });
+      return { ok: false, errors, error: 'Failed to fetch update manifest from custom URL' };
+    }
+    const res = await fetchTextWithProxyFallback(withManifestCacheBust(m.url), { timeoutSec: 6, maxBytes: 256 * 1024 });
+    if (!res.ok) {
+      errors.push({ mirror: m.id, url: m.url, error: res.error || `HTTP ${res.httpStatus || 0}` });
+      return { ok: false, errors, error: 'Failed to fetch update manifest from custom URL' };
+    }
+    try {
+      const parsed = JSON.parse(String(res.text).replace(/^\uFEFF/, ''));
+      if (parsed && typeof parsed === 'object' && typeof parsed.version === 'string' && parsed.coreUpdateBundle) {
+        return { ok: true, allowLoopbackOrigin, source: m.id, manifest: parsed, errors };
+      }
+      errors.push({ mirror: m.id, url: m.url, error: 'invalid_manifest_schema' });
+    } catch (parseErr) {
+      errors.push({ mirror: m.id, url: m.url, error: `invalid_json: ${parseErr?.message || parseErr}` });
+    }
+    return { ok: false, errors, error: 'Failed to parse custom update manifest' };
+  }
+
+  const ac = new AbortController();
+  const probeManifestMirror = async (m) => {
+    if (!isAllowedUpdateUrl(m.url, { allowLoopbackOrigin })) {
+      errors.push({ mirror: m.id, url: m.url, error: 'blocked_untrusted_manifest_url' });
+      return null;
+    }
+    const res = await fetchTextWithProxyFallback(withManifestCacheBust(m.url), {
+      timeoutSec: 6,
+      maxBytes: 256 * 1024,
+      signal: ac.signal
+    });
+    if (!res.ok) {
+      if (!res.aborted) {
+        errors.push({ mirror: m.id, url: m.url, error: res.error || `HTTP ${res.httpStatus || 0}` });
+      }
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(String(res.text).replace(/^\uFEFF/, ''));
+      if (parsed && typeof parsed === 'object' && typeof parsed.version === 'string' && parsed.coreUpdateBundle) {
+        return { ok: true, allowLoopbackOrigin, source: m.id, manifest: parsed };
+      }
+      errors.push({ mirror: m.id, url: m.url, error: 'invalid_manifest_schema' });
+    } catch (parseErr) {
+      errors.push({ mirror: m.id, url: m.url, error: `invalid_json: ${parseErr?.message || parseErr}` });
+    }
+    return null;
+  };
+
+  try {
+    const collected = [];
+    for (const m of candidateMirrors) {
+      const res = await probeManifestMirror(m);
+      if (res) {
+        collected.push(res);
+        if (!currentVersion || isUpdateAvailableVersion(currentVersion, res.manifest.version)) {
+          break;
+        }
+      }
+    }
+    const winner = pickBestManifestResult(collected);
+    if (winner) {
+      return { ...winner, errors };
+    }
+
+    const ghFallback = await resolveGithubLatestTagFallback({
+      timeoutSec: 6,
+      redirectUrlOverride: loopbackCfg?.ghLatestRedirectUrl || null,
+      allowLoopbackOrigin
+    }).catch(() => null);
+    if (ghFallback && ghFallback.ok) {
+      return {
+        ok: true,
+        allowLoopbackOrigin,
+        source: ghFallback.source,
+        manifest: ghFallback.manifest,
+        errors
+      };
+    }
+    if (ghFallback && ghFallback.error && !ghFallback.aborted) {
+      errors.push({ mirror: 'github-releases-redirect', error: ghFallback.error });
+    }
+    return { ok: false, errors, error: 'Failed to fetch update manifest from fork GitHub Releases' };
+  } finally {
+    ac.abort();
+  }
+}
+
+function inspectZipEntriesSafe(zipPath) {
+  const r = spawnSync('unzip', ['-Z1', zipPath], { encoding: 'utf8', maxBuffer: 5 * 1024 * 1024 });
+  if (r.status !== 0) return { ok: false, reason: 'zip_list_failed', error: (r.stderr || '').trim().slice(0, 240) };
+  const entries = String(r.stdout || '').split(/\r?\n/).filter(Boolean);
+  for (const entry of entries) {
+    if (entry.includes('\0') || entry.startsWith('/') || entry.startsWith('\\') || /^[a-zA-Z]:/.test(entry)) {
+      return { ok: false, reason: 'unsafe_zip_entry_path', entry };
+    }
+    const parts = entry.split(/[\\/]+/);
+    if (parts.some((p) => p === '..')) {
+      return { ok: false, reason: 'zip_slip_traversal_detected', entry };
+    }
+  }
+  const meta = spawnSync('unzip', ['-Z', zipPath], { encoding: 'utf8', maxBuffer: 5 * 1024 * 1024 });
+  if (meta.status !== 0) return { ok: false, reason: 'zip_meta_list_failed', error: (meta.stderr || '').trim().slice(0, 240) };
+  for (const line of String(meta.stdout || '').split(/\r?\n/)) {
+    if (/^l[rwxstST-]{9}\s+/.test(line)) {
+      return { ok: false, reason: 'symlink_entry_in_zip_blocked', entry: line.trim().slice(0, 240) };
+    }
+  }
+  return { ok: true, count: entries.length };
+}
+
+function inspectExtractedTreeSafe(rootDir) {
+  const walk = (dir) => {
+    for (const name of fs.readdirSync(dir)) {
+      const full = path.join(dir, name);
+      const st = fs.lstatSync(full);
+      if (st.isSymbolicLink()) {
+        return { ok: false, reason: 'symlink_detected_in_archive', entry: path.relative(rootDir, full) };
+      }
+      if (st.isDirectory()) {
+        const sub = walk(full);
+        if (!sub.ok) return sub;
+      }
+    }
+    return { ok: true };
+  };
+  try {
+    if (!fs.existsSync(rootDir)) return { ok: false, reason: 'extracted_dir_missing' };
+    return walk(rootDir);
+  } catch (err) {
+    return { ok: false, reason: 'extracted_tree_scan_error', error: String(err?.message || err) };
+  }
+}
+
+function locateStagedBundleRoot(unpackedDir) {
+  const isRoot = (dir) =>
+    fs.existsSync(path.join(dir, 'install.mjs')) &&
+    fs.existsSync(path.join(dir, 'core', 'manifest.json')) &&
+    fs.existsSync(path.join(dir, 'core', 'daemon.mjs'));
+  if (isRoot(unpackedDir)) return unpackedDir;
+  for (const child of fs.readdirSync(unpackedDir, { withFileTypes: true })) {
+    if (!child.isDirectory()) continue;
+    const candidate = path.join(unpackedDir, child.name);
+    if (isRoot(candidate)) return candidate;
+  }
+  return null;
+}
+
+function isUpgradeLockPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+function acquireUpgradeLock(targetDir) {
+  const cacheDir = path.join(targetDir, '.cache');
+  const lockPath = path.join(cacheDir, 'upgrade.lock');
+  fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(cacheDir, 0o700);
+  } catch {}
+  const startedAt = new Date().toISOString();
+  const buildPayload = (phase) => `${JSON.stringify({ pid: process.pid, phase, startedAt })}\n`;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx', 0o600);
+      try {
+        fs.writeFileSync(fd, buildPayload('download'), 'utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+      try {
+        fs.chmodSync(lockPath, 0o600);
+      } catch {}
+      let released = false;
+      const setPhase = (nextPhase) => {
+        if (released) return;
+        const tmpLock = `${lockPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        try {
+          writePrivateFileSync(tmpLock, buildPayload(nextPhase), 'utf8', 0o600);
+          fs.renameSync(tmpLock, lockPath);
+        } catch {
+          try {
+            if (fs.existsSync(tmpLock)) fs.unlinkSync(tmpLock);
+          } catch {}
+        }
+      };
+      const release = () => {
+        if (released) return;
+        released = true;
+        try {
+          if (!fs.existsSync(lockPath)) return;
+          const raw = fs.readFileSync(lockPath, 'utf8');
+          const parsed = JSON.parse(raw);
+          if (Number(parsed?.pid) === process.pid) {
+            fs.unlinkSync(lockPath);
+          }
+        } catch {}
+      };
+      return { ok: true, lockPath, setPhase, release };
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') {
+        return { ok: false, error: `Failed to acquire upgrade lock: ${err?.message || err}` };
+      }
+      let holderPid = 0;
+      let holderStartedAt = null;
+      let stale = false;
+      try {
+        const st = fs.statSync(lockPath);
+        const ageMs = Date.now() - st.mtimeMs;
+        try {
+          const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+          holderPid = Number(parsed?.pid) || 0;
+          holderStartedAt = typeof parsed?.startedAt === 'string' ? parsed.startedAt : null;
+        } catch {
+          holderPid = 0;
+        }
+        if (holderPid > 0) {
+          const alive = isUpgradeLockPidAlive(holderPid);
+          stale = !alive || ageMs > 15 * 60 * 1000;
+        } else {
+          stale = ageMs > 10000;
+        }
+      } catch {
+        stale = true;
+      }
+      if (!stale || attempt > 0) {
+        return {
+          ok: false,
+          pid: holderPid || null,
+          startedAt: holderStartedAt,
+          error: holderPid
+            ? `Another upgrade process is already running (PID ${holderPid})`
+            : 'Another upgrade process is already running'
+        };
+      }
+      try {
+        fs.unlinkSync(lockPath);
+      } catch {}
+    }
+  }
+  return { ok: false, error: 'Another upgrade process is already running' };
+}
+
+async function runUpgrade() {
+  const checkOnly = hasFlag('--check') || hasFlag('--dry-run');
+  const force = hasFlag('--force');
+  const requestedVersion = getArg('--version', null);
+  const preferredMirror = getArg('--mirror', null);
+  const manifestUrlOverride = getArg('--manifest-url', null);
+  const defaultTarget = resolveGlobalInstallDir();
+  const targetDir = path.resolve(getArg('--target-dir', resolveDefaultTargetDir()));
+  const isCustomSandboxTarget =
+    hasFlag('--target-dir') && !isSameTargetPath(targetDir, defaultTarget) && !hasFlag('--register-service');
+  const shouldManageService =
+    !isCustomSandboxTarget && !hasFlag('--no-service') && (hasFlag('--register-service') || hasInstalledLaunchAgent());
+
+  const currentManifest = readInstalledCoreManifest(targetDir);
+  if (!currentManifest || !currentManifest.version) {
+    console.error(`[ERROR] No valid installation found at ${targetDir} (missing core/manifest.json). Run "node install.mjs install" first.`);
+    process.exit(1);
+  }
+  const fromVersion = String(currentManifest.version);
+  const preUpgradeManifestPath = path.join(targetDir, 'core', 'manifest.json');
+  const preUpgradeManifestSha = fs.existsSync(preUpgradeManifestPath) ? sha256File(preUpgradeManifestPath) : null;
+  const existingCache = readUpdateCheckCache(targetDir) || {};
+
+  const remote = await fetchRemoteUpdateMetadata({
+    manifestUrlOverride,
+    requestedVersion,
+    preferredMirror,
+    currentVersion: fromVersion,
+    targetDir
+  });
+  if (!remote.ok || !remote.manifest) {
+    console.error(JSON.stringify({ ok: false, currentVersion: fromVersion, error: remote.error, errors: remote.errors || [] }, null, 2));
+    process.exit(1);
+  }
+
+  const remoteManifest = remote.manifest;
+  if (
+    remoteManifest.name &&
+    currentManifest.name &&
+    String(remoteManifest.name).trim() !== String(currentManifest.name).trim()
+  ) {
+    console.error(
+      JSON.stringify(
+        {
+          ok: false,
+          step: 'package_mismatch',
+          expectedName: currentManifest.name,
+          actualName: remoteManifest.name,
+          error: `Remote update package name mismatch: expected "${currentManifest.name}", got "${remoteManifest.name}"`
+        },
+        null,
+        2
+      )
+    );
+    process.exit(1);
+  }
+  if (remoteManifest.platform && String(remoteManifest.platform).trim() !== 'darwin') {
+    console.error(
+      JSON.stringify(
+        {
+          ok: false,
+          step: 'platform_mismatch',
+          expectedPlatform: 'darwin',
+          actualPlatform: remoteManifest.platform,
+          error: `Remote update manifest platform mismatch: expected "darwin", got "${remoteManifest.platform}"`
+        },
+        null,
+        2
+      )
+    );
+    process.exit(1);
+  }
+  const toVersion = String(remoteManifest.version || '').replace(/^v/i, '');
+  const MIN_HOT_UPGRADE_TARGET_VERSION = '6.0.7';
+  if (requestedVersion && !semverSatisfiesMin(toVersion, MIN_HOT_UPGRADE_TARGET_VERSION) && !force) {
+    console.error(
+      JSON.stringify(
+        {
+          ok: false,
+          step: 'downgrade_unsupported',
+          requestedVersion: toVersion,
+          minSupportedTargetVersion: MIN_HOT_UPGRADE_TARGET_VERSION,
+          error: `Target v${toVersion} predates two-phase hot upgrade (< v${MIN_HOT_UPGRADE_TARGET_VERSION}). Use "node install.mjs rollback" or full repository "install" instead.`
+        },
+        null,
+        2
+      )
+    );
+    process.exit(1);
+  }
+  const semverNewer = isUpdateAvailableVersion(fromVersion, toVersion);
+  const requiredMinAgVersion =
+    typeof remoteManifest.minAntigravityVersion === 'string' && remoteManifest.minAntigravityVersion.trim()
+      ? remoteManifest.minAntigravityVersion.trim()
+      : null;
+  const requiredMinNodeVersion =
+    typeof remoteManifest.minNodeVersion === 'string' && remoteManifest.minNodeVersion.trim()
+      ? remoteManifest.minNodeVersion.trim()
+      : '22.0.0';
+
+  const hostEnv = requiredMinAgVersion || !checkOnly ? await detectEnvironment('auto') : null;
+  const hostAppVersion = hostEnv?.appVersion || null;
+  const hostVersionCompatible =
+    !requiredMinAgVersion || !hostAppVersion || semverSatisfiesMin(hostAppVersion, requiredMinAgVersion);
+  const nodeVersionCompatible = semverSatisfiesMin(process.versions.node, requiredMinNodeVersion);
+  const incompatibleHost = Boolean(semverNewer && !hostVersionCompatible);
+  const incompatibleNode = Boolean(semverNewer && !nodeVersionCompatible);
+  const updateAvailable = Boolean(semverNewer && hostVersionCompatible && nodeVersionCompatible);
+
+  const candidateReleaseUrl = remoteManifest.fullReleaseUrl || `${GITHUB_REPO_URL}/releases/tag/v${toVersion}`;
+  const releaseUrl = isAllowedUpdateUrl(candidateReleaseUrl, { allowLoopbackOrigin: remote.allowLoopbackOrigin })
+    ? candidateReleaseUrl
+    : `${GITHUB_REPO_URL}/releases/tag/v${toVersion}`;
+
+  const preUpgradeCacheSnapshot = {
+    checkedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    source: remote.source,
+    currentVersion: fromVersion,
+    latestVersion: toVersion,
+    updateAvailable,
+    minAntigravityVersion: requiredMinAgVersion,
+    minNodeVersion: requiredMinNodeVersion,
+    hostAppVersion,
+    incompatibleHost,
+    incompatibleNode,
+    dismissedVersion: checkOnly || !updateAvailable ? null : existingCache.dismissedVersion || null,
+    changelog: Array.isArray(remoteManifest.changelog) ? remoteManifest.changelog : [],
+    bundleBytes: Number(remoteManifest.coreUpdateBundle?.bytes || 0) || null,
+    releaseUrl
+  };
+  writeUpdateCheckCache(targetDir, preUpgradeCacheSnapshot);
+
+  if (checkOnly) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          checkOnly: true,
+          targetDir,
+          currentVersion: fromVersion,
+          latestVersion: toVersion,
+          updateAvailable,
+          incompatibleHost,
+          incompatibleNode,
+          hostAppVersion,
+          minAntigravityVersion: requiredMinAgVersion,
+          minNodeVersion: requiredMinNodeVersion,
+          upgraded: false,
+          source: remote.source,
+          changelog: remoteManifest.changelog || [],
+          releaseUrl
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  if ((semverNewer || requestedVersion || force) && !hostVersionCompatible && !force) {
+    console.error(
+      JSON.stringify(
+        {
+          ok: false,
+          step: 'antigravity_version',
+          currentVersion: fromVersion,
+          latestVersion: toVersion,
+          hostAppVersion,
+          minAntigravityVersion: requiredMinAgVersion,
+          error: `Antigravity >= ${requiredMinAgVersion} required for v${toVersion} (current: ${hostAppVersion})`
+        },
+        null,
+        2
+      )
+    );
+    process.exit(1);
+  }
+
+  if ((semverNewer || requestedVersion || force) && !nodeVersionCompatible && !force) {
+    console.error(
+      JSON.stringify(
+        {
+          ok: false,
+          step: 'node_version',
+          currentVersion: fromVersion,
+          latestVersion: toVersion,
+          minNodeVersion: requiredMinNodeVersion,
+          error: `Node.js >= ${requiredMinNodeVersion} required for v${toVersion} (current: ${process.versions.node})`
+        },
+        null,
+        2
+      )
+    );
+    process.exit(1);
+  }
+
+  if (!updateAvailable && !force && !requestedVersion) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          checkOnly: false,
+          targetDir,
+          currentVersion: fromVersion,
+          latestVersion: toVersion,
+          updateAvailable: false,
+          hostAppVersion,
+          minAntigravityVersion: requiredMinAgVersion,
+          upgraded: false,
+          source: remote.source,
+          changelog: remoteManifest.changelog || [],
+          releaseUrl
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  const candidateBundles = [];
+  for (const b of [remoteManifest.coreUpdateBundle, remoteManifest.fullBundle]) {
+    if (!b || !Array.isArray(b.mirrors) || b.mirrors.length === 0) continue;
+    if (candidateBundles.some((x) => x.filename && b.filename && x.filename === b.filename)) continue;
+    const trusted = b.mirrors.filter(
+      (m) => m && m.url && isAllowedUpdateUrl(m.url, { allowLoopbackOrigin: remote.allowLoopbackOrigin })
+    );
+    if (trusted.length > 0) {
+      candidateBundles.push({ spec: b, trustedMirrors: trusted });
+    }
+  }
+  if (candidateBundles.length === 0) {
+    const rawMirrors = [
+      ...(remoteManifest.coreUpdateBundle?.mirrors || []),
+      ...(remoteManifest.fullBundle?.mirrors || [])
+    ];
+    if (rawMirrors.length === 0) {
+      console.error('[ERROR] Remote manifest has no downloadable update bundle mirrors.');
+      process.exit(1);
+    }
+    console.error(
+      JSON.stringify(
+        {
+          ok: false,
+          error: 'No trusted update bundle URL matched fork GitHub Release allowlist',
+          rejectedUrls: rawMirrors.map((m) => m?.url).filter(Boolean)
+        },
+        null,
+        2
+      )
+    );
+    process.exit(1);
+  }
+
+  const lock = acquireUpgradeLock(targetDir);
+  if (!lock.ok) {
+    console.error(
+      JSON.stringify(
+        {
+          ok: false,
+          step: 'lock',
+          error: lock.error,
+          ...(lock.pid ? { holderPid: lock.pid } : {}),
+          ...(lock.startedAt ? { holderStartedAt: lock.startedAt } : {})
+        },
+        null,
+        2
+      )
+    );
+    process.exit(1);
+  }
+  const releaseLockOnce = () => {
+    lock.release();
+  };
+  process.once('exit', releaseLockOnce);
+
+  const stagingRoot = path.join(targetDir, '.cache', 'staging', `upgrade-v${toVersion}-${process.pid}-${Date.now()}`);
+  const unpackedDir = path.join(stagingRoot, 'unpacked');
+  const cleanupStaging = () => {
+    try {
+      fs.rmSync(stagingRoot, { recursive: true, force: true });
+    } catch {}
+  };
+
+  let backupInstallScriptPath = null;
+  const restoreInstallScriptBackup = () => {
+    if (backupInstallScriptPath && fs.existsSync(backupInstallScriptPath)) {
+      try {
+        fs.copyFileSync(backupInstallScriptPath, path.join(targetDir, 'install.mjs'));
+        fs.chmodSync(path.join(targetDir, 'install.mjs'), 0o700);
+      } catch {}
+    }
+  };
+
+  const writeLastUpgradeResult = (payload) => {
+    atomicWritePrivateJsonSync(path.join(targetDir, '.cache', 'last-upgrade-result.json'), payload);
+  };
+
+  const extractHandoffStderrSummary = (rawStderr) => {
+    const text = String(rawStderr || '').trim();
+    if (!text) return '';
+    const lastBrace = text.lastIndexOf('}');
+    if (lastBrace >= 0) {
+      let openPos = text.lastIndexOf('\n{', lastBrace);
+      openPos = openPos >= 0 ? openPos + 1 : text.startsWith('{') ? 0 : -1;
+      if (openPos >= 0) {
+        try {
+          const parsed = JSON.parse(text.slice(openPos, lastBrace + 1));
+          const jsonMsg =
+            (typeof parsed?.error === 'string' && parsed.error.trim()) ||
+            (typeof parsed?.reason === 'string' && parsed.reason.trim()) ||
+            '';
+          if (jsonMsg) return jsonMsg;
+        } catch {}
+      }
+    }
+    const lines = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (/^(?:\[ERROR\]|[A-Za-z]*Error(?:\s*\[[A-Z0-9_]+\])?:)/.test(lines[i])) return lines[i];
+    }
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (
+        !/^at\s+/.test(lines[i]) &&
+        !/^Node\.js\s+v\d/i.test(lines[i]) &&
+        lines[i] !== '^' &&
+        !/^[{}[\],]+$/.test(lines[i])
+      ) {
+        return lines[i];
+      }
+    }
+    return lines[lines.length - 1] || '';
+  };
+
+  let handoffAttempted = false;
+  let wrotePostUpgradeCache = false;
+  const rollbackCoreAndInstallScriptIfModified = () => {
+    restoreInstallScriptBackup();
+    if (!handoffAttempted) return true;
+    let rollbackOk = false;
+    try {
+      const postIntegrityNow = verifyCoreIntegrity(targetDir);
+      const installedNow = readInstalledCoreManifest(targetDir)?.version || null;
+      const postManifestSha = fs.existsSync(preUpgradeManifestPath) ? sha256File(preUpgradeManifestPath) : null;
+      const coreWasModified =
+        !postIntegrityNow.ok ||
+        installedNow !== fromVersion ||
+        (preUpgradeManifestSha && postManifestSha !== preUpgradeManifestSha);
+      if (!coreWasModified) return true;
+      const rbTarget = path.join(targetDir, 'install.mjs');
+      const rbArgs = [rbTarget, 'rollback', '--target-dir', targetDir];
+      if (!isCustomSandboxTarget) {
+        rbArgs.push('--skip-service-restart');
+        if (shouldManageService) rbArgs.push('--register-service');
+      }
+      const rbRes = spawnSync(process.execPath, rbArgs, { encoding: 'utf8' });
+      rollbackOk = rbRes.status === 0;
+    } catch {}
+    return rollbackOk;
+  };
+  try {
+    fs.mkdirSync(stagingRoot, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(stagingRoot, 0o700);
+    } catch {}
+    const failPreHandoff = (step, errorMsg, extra = {}) => {
+      writeLastUpgradeResult({
+        ts: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+        ok: false,
+        fromVersion,
+        attemptedVersion: toVersion,
+        rolledBack: false,
+        error: String(errorMsg || step).slice(0, 180)
+      });
+      cleanupStaging();
+      releaseLockOnce();
+      console.error(JSON.stringify({ ok: false, step, error: errorMsg, ...extra }, null, 2));
+      process.exit(1);
+    };
+
+    let dlRes = null;
+    const bundleFailures = [];
+    for (let bIdx = 0; bIdx < candidateBundles.length; bIdx++) {
+      const { spec: bundleSpec, trustedMirrors } = candidateBundles[bIdx];
+      const downloadAssetSpec = {
+        id: bIdx === 0 ? `core-update-v${toVersion}` : `full-bundle-v${toVersion}`,
+        filename: bundleSpec.filename || `core-update-v${toVersion}.zip`,
+        url: trustedMirrors[0].url,
+        mirrors: trustedMirrors,
+        kind: 'zip',
+        minBytes: 32 * 1024,
+        sha256: bundleSpec.sha256 || null,
+        timeoutSec: 60
+      };
+      const curDl = await downloadFontAsset(downloadAssetSpec, stagingRoot, {
+        force: true,
+        preferredMirror
+      });
+      if (curDl.ok && curDl.filePath) {
+        dlRes = curDl;
+        break;
+      }
+      bundleFailures.push(curDl);
+      if (bIdx + 1 < candidateBundles.length) {
+        console.error(
+          `[Upgrade] Primary bundle "${downloadAssetSpec.filename}" failed verification, falling back to verified full bundle...`
+        );
+      }
+    }
+    if (!dlRes || !dlRes.ok || !dlRes.filePath) {
+      const lastFailure = bundleFailures[bundleFailures.length - 1] || {};
+      const attemptReasons = (bundleFailures[0]?.attempts || lastFailure.attempts || [])
+        .map((a) => `${a.mirror || 'mirror'}: ${a.reason || a.error || 'failed'}`)
+        .join(', ');
+      const dlErrMsg = attemptReasons
+        ? `Failed to download verified update package (${attemptReasons})`
+        : 'Failed to download verified update package';
+      failPreHandoff('download', dlErrMsg, {
+        details: bundleFailures.length === 1 ? bundleFailures[0] : bundleFailures
+      });
+    }
+
+    const zipCheck = inspectZipEntriesSafe(dlRes.filePath);
+    if (!zipCheck.ok) {
+      failPreHandoff('zip_security_check', zipCheck.error || zipCheck.reason || 'Unsafe zip archive', zipCheck);
+    }
+
+    const extractRes = extractZipArchive(dlRes.filePath, unpackedDir);
+    if (!extractRes.ok) {
+      failPreHandoff('extract', extractRes.error || 'Failed to extract update archive', extractRes);
+    }
+
+    const treeCheck = inspectExtractedTreeSafe(unpackedDir);
+    if (!treeCheck.ok) {
+      failPreHandoff('extracted_tree_security_check', treeCheck.error || treeCheck.reason || 'Unsafe extracted tree', treeCheck);
+    }
+
+    const stagedRoot = locateStagedBundleRoot(unpackedDir);
+    if (!stagedRoot) {
+      failPreHandoff('locate_bundle', 'Extracted archive does not contain install.mjs + core/');
+    }
+
+    const stagedIntegrity = verifyCoreIntegrity(stagedRoot);
+    const stagedManifest = readInstalledCoreManifest(stagedRoot);
+    if (!stagedIntegrity.ok || !stagedManifest || !stagedManifest.name) {
+      failPreHandoff('staged_integrity', 'Staged package failed core manifest SHA-256 verification', { stagedIntegrity });
+    }
+    if (String(stagedManifest.platform || '').trim() !== 'darwin') {
+      failPreHandoff(
+        'platform_mismatch',
+        `Staged update package platform mismatch: expected "darwin", got "${stagedManifest.platform || 'unspecified'}"`,
+        { expectedPlatform: 'darwin', actualPlatform: stagedManifest.platform || null }
+      );
+    }
+    if (
+      currentManifest.name &&
+      String(stagedManifest.name).trim() !== String(currentManifest.name).trim()
+    ) {
+      failPreHandoff(
+        'package_mismatch',
+        `Staged update package name mismatch: expected "${currentManifest.name}", got "${stagedManifest.name}"`,
+        { expectedName: currentManifest.name, actualName: stagedManifest.name }
+      );
+    }
+    if (String(stagedManifest.version).replace(/^v/i, '') !== toVersion) {
+      failPreHandoff(
+        'version_mismatch',
+        `Staged package version mismatch: expected "${toVersion}", got "${stagedManifest.version}"`,
+        { expected: toVersion, actual: stagedManifest.version }
+      );
+    }
+    if (!semverSatisfiesMin(process.versions.node, stagedManifest.minNodeVersion || '22.0.0') && !force) {
+      cleanupStaging();
+      console.error(
+        JSON.stringify(
+          {
+            ok: false,
+            step: 'node_version',
+            error: `Node.js >= ${stagedManifest.minNodeVersion} required for v${toVersion} (current: ${process.versions.node})`
+          },
+          null,
+          2
+        )
+      );
+      process.exit(1);
+    }
+
+    const stagedMinAgVersion =
+      typeof stagedManifest.minAntigravityVersion === 'string' && stagedManifest.minAntigravityVersion.trim()
+        ? stagedManifest.minAntigravityVersion.trim()
+        : requiredMinAgVersion;
+    if (stagedMinAgVersion && hostAppVersion && !semverSatisfiesMin(hostAppVersion, stagedMinAgVersion) && !force) {
+      cleanupStaging();
+      console.error(
+        JSON.stringify(
+          {
+            ok: false,
+            step: 'antigravity_version',
+            hostAppVersion,
+            minAntigravityVersion: stagedMinAgVersion,
+            error: `Antigravity >= ${stagedMinAgVersion} required for v${toVersion} (current: ${hostAppVersion})`
+          },
+          null,
+          2
+        )
+      );
+      process.exit(1);
+    }
+
+    let patchEnabledExpected = true;
+    try {
+      const userCfgPath = path.join(targetDir, 'user', 'config.json');
+      if (fs.existsSync(userCfgPath)) {
+        const userCfgBefore = JSON.parse(fs.readFileSync(userCfgPath, 'utf8'));
+        patchEnabledExpected = userCfgBefore?.enabled !== false;
+      }
+    } catch {}
+
+    let preUpgradeLiveReachable = false;
+    if (!isCustomSandboxTarget) {
+      const preEnv = hostEnv || (await detectEnvironment('auto'));
+      const preLive = await inspectLiveWindow(preEnv);
+      preUpgradeLiveReachable = Boolean(preLive.reachable);
+    }
+
+    const currentInstallScript = path.join(targetDir, 'install.mjs');
+    if (fs.existsSync(currentInstallScript)) {
+      const backupsDir = path.join(targetDir, 'backups');
+      fs.mkdirSync(backupsDir, { recursive: true, mode: 0o700 });
+      backupInstallScriptPath = path.join(backupsDir, 'install.mjs.prev');
+      fs.copyFileSync(currentInstallScript, backupInstallScriptPath);
+      try {
+        fs.chmodSync(backupInstallScriptPath, 0o600);
+      } catch {}
+    }
+
+    // 进入本地替换提交阶段：通知守护进程看门狗严禁中途 SIGKILL，同时挂起旧守护进程 2.5s sync 抢注
+    lock.setPhase?.('commit');
+
+    // 阶段 A（Bootstrap Handoff）：由暂存区新版 install.mjs 替换 core/ 并执行 --once 单次重注，暂不重启后台服务（防止提前杀死父守护进程）
+    const handoffArgs = [path.join(stagedRoot, 'install.mjs'), 'install', '--target-dir', targetDir];
+    if (!isCustomSandboxTarget) {
+      if (shouldManageService) {
+        handoffArgs.push('--register-service', '--skip-service-restart');
+      } else {
+        handoffArgs.push('--no-service');
+      }
+    }
+    handoffAttempted = true;
+    const handoffRes = spawnSync(process.execPath, handoffArgs, {
+      cwd: stagedRoot,
+      encoding: 'utf8',
+      maxBuffer: 10 * 1024 * 1024
+    });
+
+    // 阶段 B：校验磁盘 core/ SHA-256 与全部已打开实机宿主页真实注入版本号
+    const postIntegrity = verifyCoreIntegrity(targetDir);
+    let postLiveOk = true;
+    let postLiveReport = null;
+    let postLiveReason = null;
+    if (!isCustomSandboxTarget && preUpgradeLiveReachable && handoffRes.status === 0 && postIntegrity.ok) {
+      const postEnv = await detectEnvironment('auto');
+      postLiveReport = await inspectLiveWindow(postEnv);
+      if (!postLiveReport.reachable) {
+        postLiveOk = false;
+        postLiveReason = 'Live Antigravity CDP window became unreachable after staging';
+      } else {
+        const pagesToVerify =
+          Array.isArray(postLiveReport.hostPages) && postLiveReport.hostPages.length > 0
+            ? postLiveReport.hostPages
+            : postLiveReport.state
+              ? [{ targetId: postLiveReport.targetId, title: postLiveReport.title, state: postLiveReport.state }]
+              : [];
+        const escapedLiveTargetVer = toVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const exactLiveVerRe = new RegExp(`-v${escapedLiveTargetVer}(?:-en)?-(?:stable|insiders)-[0-9a-f]{8}(?:-disabled)?$`, 'i');
+        for (const hp of pagesToVerify) {
+          const liveVer = String(hp.state?.version || '');
+          const hasTargetVer = exactLiveVerRe.test(liveVer);
+          if (!hasTargetVer) {
+            postLiveOk = false;
+            postLiveReason = `Live window (${hp.targetId || 'page'}) runtime did not advance to v${toVersion} (reported: ${liveVer || 'none'})`;
+            break;
+          }
+          if (patchEnabledExpected) {
+            if (!hp.state?.hasStyle || liveVer.endsWith('-disabled')) {
+              postLiveOk = false;
+              postLiveReason = `Live window (${hp.targetId || 'page'}) missing active theme style after upgrade`;
+              break;
+            }
+          } else if (!liveVer.endsWith('-disabled')) {
+            postLiveOk = false;
+            postLiveReason = `Expected disabled runtime marker for v${toVersion} on ${hp.targetId || 'page'} (got: ${liveVer})`;
+            break;
+          }
+        }
+      }
+    }
+
+    if (handoffRes.status !== 0 || !postIntegrity.ok || !postLiveOk) {
+      writeUpdateCheckCache(targetDir, preUpgradeCacheSnapshot);
+      wrotePostUpgradeCache = false;
+      const rollbackOk = rollbackCoreAndInstallScriptIfModified();
+      const handoffSpawnErr = handoffRes.error ? String(handoffRes.error.message || handoffRes.error) : '';
+      const failSummary =
+        postLiveReason ||
+        (handoffRes.status !== 0 ? extractHandoffStderrSummary(handoffRes.stderr) : '') ||
+        handoffSpawnErr ||
+        (!postIntegrity.ok ? 'Post-install core integrity verification failed' : '') ||
+        extractHandoffStderrSummary(handoffRes.stderr) ||
+        `Handoff exited with code ${handoffRes.status}`;
+      writeLastUpgradeResult({
+        ts: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+        ok: false,
+        fromVersion,
+        attemptedVersion: toVersion,
+        rolledBack: rollbackOk,
+        error: String(failSummary).slice(0, 180)
+      });
+      cleanupStaging();
+      releaseLockOnce();
+      console.error(
+        JSON.stringify(
+          {
+            ok: false,
+            upgraded: false,
+            rolledBack: rollbackOk,
+            fromVersion,
+            attemptedVersion: toVersion,
+            error: failSummary,
+            handoffExitCode: handoffRes.status,
+            postIntegrity,
+            postLiveOk,
+            postLiveReport,
+            stderr: String(handoffRes.stderr || '').trim().slice(0, 600)
+          },
+          null,
+          2
+        )
+      );
+      process.exit(1);
+    }
+
+    // 阶段 C：验收全部通过后先切锁至 service_handoff 放行新守护进程启动，落盘完成态缓存，按需重启 LaunchAgent 服务，最后释放升级锁
+    lock.setPhase?.('service_handoff');
+    const upgradedIso = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    writeUpdateCheckCache(targetDir, {
+      checkedAt: upgradedIso,
+      upgradedAt: upgradedIso,
+      source: dlRes.mirror || remote.source,
+      currentVersion: toVersion,
+      latestVersion: toVersion,
+      updateAvailable: false,
+      minAntigravityVersion: stagedMinAgVersion || null,
+      minNodeVersion: stagedManifest.minNodeVersion || requiredMinNodeVersion || null,
+      hostAppVersion,
+      incompatibleHost: false,
+      incompatibleNode: false,
+      dismissedVersion: null,
+      changelog: Array.isArray(remoteManifest.changelog) ? remoteManifest.changelog : [],
+      bundleBytes: dlRes.bytes,
+      releaseUrl
+    });
+    wrotePostUpgradeCache = true;
+
+    let serviceInfo = {
+      skipped: true,
+      reason: isCustomSandboxTarget ? 'custom-target-dir' : 'no-service-mode'
+    };
+    if (shouldManageService) {
+      const wrapperDaemon = path.join(os.homedir(), '.gemini', 'antigravity', 'scripts', 'antigravity-font-daemon.mjs');
+      serviceInfo = registerSystemService(wrapperDaemon, targetDir);
+    }
+
+    writeLastUpgradeResult({
+      ts: upgradedIso,
+      ok: true,
+      fromVersion,
+      toVersion,
+      upgradedAt: upgradedIso
+    });
+
+    cleanupStaging();
+    releaseLockOnce();
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          upgraded: true,
+          fromVersion,
+          toVersion,
+          targetDir,
+          mirror: dlRes.mirror || remote.source,
+          bundleBytes: dlRes.bytes,
+          coreIntegrity: postIntegrity,
+          serviceInfo,
+          userPreserved: true,
+          clientRestarted: false,
+          ...(postLiveReport ? { liveWindow: postLiveReport } : {})
+        },
+        null,
+        2
+      )
+    );
+  } catch (err) {
+    if (wrotePostUpgradeCache) {
+      writeUpdateCheckCache(targetDir, preUpgradeCacheSnapshot);
+    }
+    const rolledBack = rollbackCoreAndInstallScriptIfModified();
+    const errMsg = String(err?.message || err);
+    writeLastUpgradeResult({
+      ts: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+      ok: false,
+      fromVersion,
+      attemptedVersion: toVersion,
+      rolledBack,
+      error: errMsg.slice(0, 180)
+    });
+    cleanupStaging();
+    releaseLockOnce();
+    console.error(JSON.stringify({ ok: false, rolledBack, error: errMsg }, null, 2));
+    process.exit(1);
+  }
 }
 
 function sha256FileChunked(filePath) {
@@ -2528,6 +4206,7 @@ async function downloadFontAsset(
 
     // Strategy 1: macOS 内置 curl（原生支持 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY）
     try {
+      const isLoopbackMirror = isLoopbackHttpUrl(mirror.url);
       const curlArgs = [
         '-fSL',
         '--retry',
@@ -2537,11 +4216,10 @@ async function downloadFontAsset(
         '--connect-timeout',
         '15',
         '--max-time',
-        String(timeoutSec),
-        '-o',
-        partPath,
-        mirror.url
+        String(timeoutSec)
       ];
+      if (isLoopbackMirror) curlArgs.push('--noproxy', '*');
+      curlArgs.push('-o', partPath, mirror.url);
       const r = spawnSync('curl', curlArgs, {
         stdio: ['ignore', 'ignore', 'pipe'],
         encoding: 'utf8',
@@ -2975,8 +4653,14 @@ switch (subcommand) {
     break;
   }
   case 'pack': {
-    const packed = buildDistZip(__dirname);
-    console.log('Packed & verified dist archive:', packed.zipPath, `(verified ${packed.filesVerified} core files)`);
+    const packed = buildDistZip(__dirname, { updateBundleOnly: hasFlag('--update-bundle') });
+    console.log(
+      'Packed & verified dist archive:',
+      packed.zipPath,
+      `| core-update: ${packed.updateZipPath} (${packed.updateBytes}B)`,
+      `| latest.json: ${packed.latestJsonPath}`,
+      `(verified ${packed.filesVerified} core files)`
+    );
     break;
   }
   case 'doctor':
@@ -2986,6 +4670,10 @@ switch (subcommand) {
   case 'install':
     assertMacOS();
     await runInstall();
+    break;
+  case 'upgrade':
+    assertMacOS();
+    await runUpgrade();
     break;
   case 'relaunch':
     assertMacOS();
@@ -3013,7 +4701,8 @@ switch (subcommand) {
     break;
   default:
     console.log(`Usage (macOS only):
-  node install.mjs install        [--channel auto|stable|insiders] [--preset native|morandi|absolutely|claude-desktop-purewhite|vintage-deep] [--dark-preset onyx|claude-warm] [--sync-user] [--with-launcher] [--no-service]
+  node install.mjs install        [--channel auto|stable|insiders] [--preset native|morandi|absolutely|meadow|claude-desktop-purewhite|vintage-deep] [--dark-preset onyx|claude-warm|forest-night] [--sync-user] [--with-launcher] [--no-service]
+  node install.mjs upgrade        [--check] [--dry-run] [--version <vX.Y.Z>] [--force] [--manifest-url <url>]
   node install.mjs relaunch       [--channel auto|stable|insiders] [--force]
   node install.mjs download-fonts [--dir <download-dir>] [--all] [--force] [--super-ttc] [--mirror <cloudflare-r2|github-release|google-drive>] [--mirror-order <csv>]
   node install.mjs install-fonts  --auto-download [--dir <download-dir>] [--all] [--force] [--super-ttc] [--mirror <cloudflare-r2|github-release|google-drive>] [--mirror-order <csv>]
@@ -3023,6 +4712,6 @@ switch (subcommand) {
   node install.mjs rollback
   node install.mjs uninstall
   node install.mjs build-manifest
-  node install.mjs pack`);
+  node install.mjs pack           [--update-bundle]`);
     break;
 }
