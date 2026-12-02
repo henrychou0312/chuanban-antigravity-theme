@@ -4,6 +4,37 @@
 
 ---
 
+## [v6.2.1-macos-hardened] - 2026-12-02
+
+> **适用平台**：仅限 **macOS（`darwin`）**（Antigravity `2.37.0+` / `2.36.0+` / `2.35.x` / `2.34.0+`，向下完全兼容 `2.33.x` / `2.32.x` / `2.31.x` / `2.30.0`）  
+> **变更定位**：同步上游 [`Anarcadia/chuanban-antigravity-theme-patch`](https://github.com/Anarcadia/chuanban-antigravity-theme-patch) **`v6.1.4` ~ `v6.2.1`**（`89f2f7c` ~ `e5dadbc`，9 个提交）全部 macOS 适用与跨平台更新（完整保留 macOS-only 精简架构、零 `custom.js` 与运行时安全加固；依据「坚决不加入任何自动发送消息/操控对话流」安全红线，**整块排除上游 Amark 提示词注入与自动点击发送桥接**，同时忽略全部 Windows / Linux 专属代码）
+
+### Architecture Overhaul & Added（`2.37.0` 三层同源 SSoT 架构 + 零 CDP 原生双入口 Token 统计 Sidecar + 离线 API 估价与 `/btw` 去重 + `2,392` 条零冲突词典）
+- **全面重构为「同源令牌 SSoT + 双态原生变量注入 (`bridge` ↔ `yield`) + 原生双插件协同」三层架构（`tokens/` / `src/` / `plugins/` / `scripts/` / `core/`，同步上游 `v6.2.0`）**：
+  - **Layer 1 同源主题插件（`tokens/themes/*.json` → `plugins/chuanban-antigravity-themes/`）**：将 8 套皮肤（浅色 5 槽：`morandi` 莫兰迪矿灰、`absolutely` Absolutely!、`claude-desktop-purewhite` 素绢浅雾、`vintage-deep` 敦煌古壁、`meadow` 草墨石砚；深色 3 槽：`onyx` 深海石青、`claude-warm` 暖纸深色、`forest-night` 幽林深色）统一定义为对齐 `exa.cortex_pb.PluginThemeItem` 的 **18 槽 `seeds` + 18 槽 `syntax` + `2560×1792` 草墨石砚 WebP 壁纸** 单一事实源（覆盖 41 个历史预设别名，老用户 `user/config.json` 100% 无缝继承），经 `scripts/build.mjs` 自动编译为合规官方主题插件与 `src/generated/chuanban-themes-bundle.json`；
+  - **Layer 3 零静态色表 & 双态变量注入引擎（`core/theme.css` 精简至 `~79 KB`，`-68%`）**：彻底移除旧版 ~190 KB 硬编码静态色表与按皮肤重复规则（清零全部右端 `*` 通配选择器）；前端新增 `src/runtime/01-theme-bridge.js`，在 `bridge` 态通过单张 `#ag-theme-bridge-vars` 原子注入 18 槽官方变量、Onyx 阶梯与 18 槽 `--syntax-*`（切回「原版配色」一键卸载零残留），并在检测到 `jetski.pluginThemePresetCache.v1` 与当前主题匹配时自动退让至 `yield` 态仅保留火漆输入框等补丁微调变量；
+  - **深度对齐 Antigravity `2.37.0` 容器特性**：原生联动 `jetski.contrast = "2"` / `body[data-agy-contrast="strong"]` 强对比度 4 槽色板与草墨石砚壁纸 `55%` 遮罩面纱（`data-strong-contrast-veil`）；实时监听 `body[data-has-*-browser-hole]` 在三层 WCV 内置浏览器开孔时自动撤离壁纸并直读 `--background` 零延迟同步 `wcvBrowser.setThemeColor`；补齐 `2.37.0` 新增 21 条界面词条并加入大小写碰撞构建门禁（总词典 **`2,392` 条**）。
+- **「Token 统计」升级为零 CDP 官方原生双入口 Sidecar UI Plugin（`plugins/chuanban-token-analytics/` / `install.mjs` / `core/daemon.mjs` / `src/runtime/08-context-menu.js`，同步上游 `v6.1.4` / `v6.1.7` / `v6.2.0` / `v6.2.1` / #57）**：
+  - **纯只读本地 SQLite 原生双视图插件（零 CDP 注入、零磁盘写入、零子进程、零网络外连）**：完整迁出 `core/daemon.mjs` 旧 Section 4.5（净减 `~47 KB`）与 `core/runtime.js` 旧弹窗状态机，在 `sidecar.json` 注册互不为前缀的 `/pane`（`SIDECAR_UI_ENTRYPOINT_AUX_PANE` 对话内右侧辅助边栏）与 `/global`（`SIDECAR_UI_ENTRYPOINT_SIDEBAR` 主界面全宽 4 列看板 + 左侧扩展栏常驻入口），设置左侧栏提供首击瞬达的 **「`Token 统计 ↗`」** 快捷入口（对话页秒弹右侧栏，主界面 `/` 自动无刷新跳转 `/view/sidecar/...:/global`），并在 `main.mjs` 内置磁盘更新自动优雅退位热载守卫；
+  - **100% 离线官方 API 参考估价与 `/btw` 支线快照去重（#57）**：保留 5 档时间（`今天 / 7天 / 30天 / 90天 / 全部`）、4 档口径（`等效成本 / 总 Token / 净增消耗 / 调用次数`）、26 周热力图、近 14 日趋势、`#ag-ta-cursor-tip` 零特效跟随气泡、实时搜索、`Shift+点击` 无缓存重扫与外观 `[ EN | 中文 ]`（含 `modules.i18n: false`）自动同步；内置 2026 年公开参考单价表并支持通过 `user/config.json` 的 `tokenPricing` 自定义覆盖；单库解析与全局聚合双层拦截 `/btw` 快照（`trajectory_type = 22`、`kv.cascade_id !== dbId`、`request_id` 去重），倒序解析 `parent_references` 将 `/btw` 精准挂载至父主会话子行而不污染「子 Agent」KPI；
+  - **全生命周期原生插件纳管（`install.mjs`）**：`core/manifest.json` 新增 `bundledPlugins` 声明，`dist/core-update-v6.2.1.zip` 与全量包同步纳入 `plugins/`；`install`、`upgrade`、`uninstall` 与 `doctor`（新增 `officialPlugins` 状态段）采用符号链接安全与 `0700`/`0600` 属主独占权限的 `syncDirInPlace` / `removeDirSafe` 自动同步或卸载 `~/.gemini/config/plugins/{chuanban-antigravity-themes,chuanban-token-analytics}`（`modules.tokenAnalytics: false` 时自动停用并移除 Token Sidecar）。
+
+### Optimized & Fixed（主页弹出零迟滞 + CSS 选择器二期深挖减税 + 悬浮输入框精修 + M2 更新后冷却锁修复）
+- **主页发起对话零迟滞与 CSS 选择器二期深挖减税（`src/styles/` / `src/runtime/`，同步上游 `v6.1.4`）**：
+  - 将主页输入框顶栏选择器直接锚定 `div.agy-home` 并移除根级 `<html data-ag-page-type>` 路由翻转，消除主页跳入对话页的全树重算；清零全部 `.select-text:not([role="dialog"] *)` 祖先回溯与泛化 `[class*=]` 子串扫描，将弹窗 `.select-text` 重置移入冷样式表 `#ag-ui-widgets-settings`；
+  - 扩展 `modules.perfShield` 覆盖 `2.36.0/2.37.0` `[data-split-sized]` / `[data-peek-surface]` 过渡（收敛二段停顿并在滑动期冻结胶囊搬移），收窄草墨石砚/幽林深色实色菜单选择器，修复输入 `/` 或 `@` 时光标下方出现空白方框的问题。
+- **修复最大化副栏展开态悬浮输入框 / 语音听写框边角与投影细节（`src/styles/02-composer-and-perf.css`，同步上游 `v6.1.5`）**：
+  - 为展开态 `.agy-floating-composer-expanded` 补齐外包收起态 `0fr` 状态架豁免与 `21px` 同心圆角锁定，根治顶部直角白边刺出与多余分割线；豁免语音录制条 `.text-red-500` 原色，恢复悬浮层立体阴影并将底部基准微抬至 `36px` 避让副栏底栏。
+- **修复更新客户端后 60 秒内二次重启撞上 M2 冷却锁导致新进程被永久豁免的缺陷（`core/daemon.mjs` / `install.mjs`，同步上游 `v6.1.7`）**：
+  - 在 `ag-cdp-relaunch-guard.json`（沿用 `0600` `writePrivateFileSync` 原子写盘）引入按通道隔离的 `byChannel` 状态与 `cdpConfirmedAtMs` 结案标记：`promoteToHost()` 确认非 iframe 主窗 CDP 连通后，该通道防抖冷却由 `60s` 收敛至 `8s`（确认后至少稳定 `3s`），未确认接力仍严格保持 `60s`，并新增「单通道 5 分钟最多自动接力 3 次」滑动窗口熔断；
+  - 新增 `evaluateCdpRelaunchGuard()` 窗内暂缓（`defer`）动作：当剩余冷却小于当前冷启动窗口时仅暂缓本拍而不提前拉黑 PID，待下一拍冷却结束即自动接力。
+
+### Security & Ignored（严格守卫安全红线：整块排除 Amark 对话流自动发送桥接 & 忽略非 macOS 项）
+- **整块排除上游 Amark 聊天流注入与自动发送桥接（安全红线零妥协）**：上游 `v6.1.4` ~ `v6.1.7` 引入了监测 `_create_chat_request.json` 与子 iframe `postMessage`（`amark:create-conversation` / `amark:activated-conversation`）、自动向主输入框注入提示词并自动点击发送按钮（`createConversationFromAmark` / `injectTextIntoEditable` / `clickSendOrPressEnter` / `autoSubmit`）的桥接功能。该机制直接触碰本仓库核心开发红线（**「坚决不加入任何自动发送消息/操控对话流」**），因此已在 `core/daemon.mjs` 与 `src/runtime/08-context-menu.js`（及编译产物 `core/runtime.js`）中**完整移除全部 Amark 监听、能力信标、右键菜单与全局钩子**。
+- **持续保留运行时安全基线并忽略 Windows / Linux / `custom.js` 专属项**：继续保持 `core/manifest.json` 启动与热重载 Fail-Closed SHA-256 强校验（`version: "6.2.1"`, `platform: "darwin"`, `bundledPlugins`）、热升级源本仓 GitHub Releases 隔离（拒绝上游 Releases 与第三方静态镜像）、零 `user/custom.js` / `new Function` / `window.__AG_PATCH_CTX__` 暴露（新增的 `scripts/verify-step2-runtime.mjs` 亦显式断言安全边界）、零外部 Python 脚本、无 Shell `execFile` 外部桥接、`0700`/`0600` 属主独占权限收敛与 `--no-service` 无常驻模式保留；直接忽略上游 `v6.1.4` ~ `v6.2.1` 中全部 Windows / Linux 专属代码（`win32` / `zeroInkBleedWin32` / `customWindowControls` / `syncWinTitleBarOverlay` / `DETECTED_OS` / `IS_WIN` / `IS_MAC` / `data-ag-os` / `windowsHide` / Windows NTFS 锁注记及 `AppData/Local/Temp` 分支）。
+
+---
+
 ## [v6.1.3-macos-hardened] - 2026-11-30
 
 > **适用平台**：仅限 **macOS（`darwin`）**（Antigravity `2.36.0+` / `2.35.x` / `2.34.0+`，向下完全兼容 `2.33.x` / `2.32.x` / `2.31.x` / `2.30.0`）  

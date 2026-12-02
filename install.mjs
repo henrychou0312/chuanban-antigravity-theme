@@ -287,6 +287,8 @@ function resolveDefaultTargetDir() {
 // ============================================================================
 // 1. 生成与校验 core/manifest.json 及 dist/ 发行包
 // ============================================================================
+const BUNDLED_OFFICIAL_PLUGINS = ['chuanban-antigravity-themes', 'chuanban-token-analytics'];
+
 function buildManifest(baseDir = __dirname) {
   const coreDir = path.join(baseDir, 'core');
   const files = ['daemon.mjs', 'runtime.js', 'theme.css', 'i18n.json'];
@@ -302,7 +304,7 @@ function buildManifest(baseDir = __dirname) {
       bytes: stat.size
     };
   }
-  const targetVersion = '6.1.3';
+  const targetVersion = '6.2.1';
   const daemonSrc = fs.readFileSync(path.join(coreDir, 'daemon.mjs'), 'utf8');
   const escapedTargetVer = targetVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   if (!new RegExp(`-v${escapedTargetVer}(?:-en)?['"]`).test(daemonSrc)) {
@@ -315,6 +317,7 @@ function buildManifest(baseDir = __dirname) {
     minNodeVersion: '22.0.0',
     minAntigravityVersion: '2.34.0',
     fullMetricsNodeVersion: '22.13.0',
+    bundledPlugins: BUNDLED_OFFICIAL_PLUGINS,
     distribution: {
       notionGuide: NOTION_GUIDE_URL,
       feishuLandingPage: FEISHU_LANDING_URL,
@@ -463,10 +466,10 @@ function buildDistZip(baseDir = __dirname, { updateBundleOnly = false } = {}) {
   const distDir = path.join(baseDir, 'dist');
   fs.mkdirSync(distDir, { recursive: true });
 
-  const fullInclude = ['LICENSE', 'SKILL.md', 'README.md', 'CHANGELOG.md', 'install.mjs', '.gitattributes', '.gitignore', 'core', 'user', 'assets'].filter((item) =>
+  const fullInclude = ['LICENSE', 'SKILL.md', 'README.md', 'CHANGELOG.md', 'install.mjs', '.gitattributes', '.gitignore', 'core', 'plugins', 'user', 'assets'].filter((item) =>
     fs.existsSync(path.join(baseDir, item))
   );
-  const slimInclude = ['LICENSE', 'SKILL.md', 'install.mjs', 'core', 'user'].filter((item) =>
+  const slimInclude = ['LICENSE', 'SKILL.md', 'install.mjs', 'core', 'plugins', 'user'].filter((item) =>
     fs.existsSync(path.join(baseDir, item))
   );
 
@@ -1192,9 +1195,9 @@ function ensureCdpLaunchers(channel = 'auto', options = {}) {
         '  <key>CFBundlePackageType</key>',
         '  <string>APPL</string>',
         '  <key>CFBundleShortVersionString</key>',
-        '  <string>6.1.3</string>',
+        '  <string>6.2.1</string>',
         '  <key>CFBundleVersion</key>',
-        '  <string>613</string>',
+        '  <string>621</string>',
         ...(iconBase ? ['  <key>CFBundleIconFile</key>', `  <string>${iconBase}</string>`] : []),
         '  <key>LSMinimumSystemVersion</key>',
         '  <string>12.0</string>',
@@ -1467,6 +1470,7 @@ async function runDoctor() {
       modifiedFiles: integrity.modified,
       ...(sourceSync && !sourceSync.sameDirectory ? { sourceSync } : {})
     },
+    officialPlugins: inspectBundledOfficialPlugins(targetDir),
     update: buildDoctorUpdateSection(targetDir, env),
     liveWindow: live
   };
@@ -1535,6 +1539,237 @@ function copyDirRecursive(src, dest) {
       } catch {}
     }
   }
+}
+
+function isFsLockError(err) {
+  const code = err && err.code;
+  return code === 'EBUSY' || code === 'EPERM' || code === 'EACCES' || code === 'ENOTEMPTY';
+}
+
+function syncDirInPlace(src, dest) {
+  try {
+    const dstStat = fs.lstatSync(dest);
+    if (dstStat.isSymbolicLink() || !dstStat.isDirectory()) {
+      fs.unlinkSync(dest);
+    }
+  } catch {}
+  fs.mkdirSync(dest, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(dest, 0o700);
+  } catch {}
+
+  const srcEntries = fs.readdirSync(src);
+  const srcNames = new Set(srcEntries);
+
+  // 1. Overwrite files in place (preserving 0700/0600 permissions and skipping symlinks)
+  for (const item of srcEntries) {
+    const s = path.join(src, item);
+    const d = path.join(dest, item);
+    const st = fs.lstatSync(s);
+    if (st.isSymbolicLink()) continue;
+    if (st.isDirectory()) {
+      syncDirInPlace(s, d);
+    } else if (st.isFile()) {
+      try {
+        const existingDst = fs.lstatSync(d);
+        if (existingDst.isSymbolicLink()) fs.unlinkSync(d);
+      } catch {}
+      let copied = false;
+      let lastErr = null;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          fs.copyFileSync(s, d);
+          try {
+            fs.chmodSync(d, 0o600);
+          } catch {}
+          copied = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (!isFsLockError(err) || attempt === 3) break;
+          sleepSync(60 * (attempt + 1));
+        }
+      }
+      if (!copied && lastErr) throw lastErr;
+    }
+  }
+
+  // 2. Prune stale entries absent from src
+  for (const existing of fs.readdirSync(dest)) {
+    if (srcNames.has(existing)) continue;
+    const stalePath = path.join(dest, existing);
+    try {
+      fs.rmSync(stalePath, { recursive: true, force: true });
+    } catch (err) {
+      if (!isFsLockError(err)) throw err;
+    }
+  }
+}
+
+function removeDirSafe(dirPath) {
+  if (!fs.existsSync(dirPath)) return { removed: false, fullyRemoved: true, lockedPaths: [] };
+  try {
+    fs.rmSync(dirPath, { recursive: true, force: true });
+    return { removed: true, fullyRemoved: true, lockedPaths: [] };
+  } catch (err) {
+    if (!isFsLockError(err)) throw err;
+  }
+
+  const lockedPaths = [];
+  const walkRemove = (cur) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(cur);
+    } catch (err) {
+      if (isFsLockError(err)) {
+        lockedPaths.push(cur);
+        return;
+      }
+      throw err;
+    }
+    for (const name of entries) {
+      const child = path.join(cur, name);
+      let st;
+      try {
+        st = fs.lstatSync(child);
+      } catch {
+        continue;
+      }
+      if (st.isDirectory() && !st.isSymbolicLink()) {
+        walkRemove(child);
+      } else {
+        try {
+          fs.unlinkSync(child);
+        } catch (err) {
+          if (isFsLockError(err)) lockedPaths.push(child);
+          else throw err;
+        }
+      }
+    }
+    try {
+      fs.rmdirSync(cur);
+    } catch (err) {
+      if (isFsLockError(err)) lockedPaths.push(cur);
+      else if (err.code !== 'ENOENT') throw err;
+    }
+  };
+  walkRemove(dirPath);
+  return { removed: true, fullyRemoved: lockedPaths.length === 0, lockedPaths };
+}
+
+function resolveHostPluginsDir() {
+  return path.join(os.homedir(), '.gemini', 'config', 'plugins');
+}
+
+function readPluginJsonSafe(pluginDir) {
+  try {
+    const p = path.join(pluginDir, 'plugin.json');
+    if (!fs.existsSync(p)) return null;
+    return JSON.parse(fs.readFileSync(p, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function syncBundledOfficialPlugins(
+  srcBaseDir,
+  targetInstallDir,
+  { deployToHostConfig = true, enableTokenSidecar = true } = {}
+) {
+  const srcPluginsRoot = path.join(srcBaseDir, 'plugins');
+  const targetPluginsRoot = path.join(targetInstallDir, 'plugins');
+  const hostPluginsRoot = resolveHostPluginsDir();
+  const deployed = [];
+  const removed = [];
+  const warnings = [];
+
+  if (!isSameTargetPath(srcBaseDir, targetInstallDir) && fs.existsSync(srcPluginsRoot)) {
+    fs.mkdirSync(targetPluginsRoot, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(targetPluginsRoot, 0o700);
+    } catch {}
+    for (const pluginName of BUNDLED_OFFICIAL_PLUGINS) {
+      const s = path.join(srcPluginsRoot, pluginName);
+      const d = path.join(targetPluginsRoot, pluginName);
+      if (fs.existsSync(s)) {
+        syncDirInPlace(s, d);
+      }
+    }
+  }
+
+  const effectiveSourceRoot = fs.existsSync(targetPluginsRoot) ? targetPluginsRoot : srcPluginsRoot;
+  if (deployToHostConfig && fs.existsSync(effectiveSourceRoot)) {
+    fs.mkdirSync(hostPluginsRoot, { recursive: true, mode: 0o700 });
+    for (const pluginName of BUNDLED_OFFICIAL_PLUGINS) {
+      const s = path.join(effectiveSourceRoot, pluginName);
+      const hostDest = path.join(hostPluginsRoot, pluginName);
+      if (pluginName === 'chuanban-token-analytics' && enableTokenSidecar === false) {
+        const existingMeta = readPluginJsonSafe(hostDest);
+        if (fs.existsSync(hostDest) && (!existingMeta || existingMeta.name === pluginName)) {
+          const rmRes = removeDirSafe(hostDest);
+          removed.push(pluginName);
+          if (!rmRes.fullyRemoved && rmRes.lockedPaths.length > 0) {
+            warnings.push(
+              `Plugin "${pluginName}" deactivated (plugin.json removed), but locked empty directory remained while Sidecar is active: ${rmRes.lockedPaths[0]}`
+            );
+          }
+        }
+        continue;
+      }
+      if (!fs.existsSync(s)) continue;
+      syncDirInPlace(s, hostDest);
+      const meta = readPluginJsonSafe(hostDest);
+      deployed.push({ name: pluginName, version: meta?.version || null, path: hostDest });
+    }
+  }
+
+  return {
+    deployedToHostConfig: deployToHostConfig,
+    hostPluginsDir: deployToHostConfig ? hostPluginsRoot : null,
+    deployed,
+    removed,
+    ...(warnings.length > 0 ? { warnings } : {})
+  };
+}
+
+function removeBundledOfficialPlugins() {
+  const hostPluginsRoot = resolveHostPluginsDir();
+  const removed = [];
+  for (const pluginName of BUNDLED_OFFICIAL_PLUGINS) {
+    const hostDest = path.join(hostPluginsRoot, pluginName);
+    try {
+      const st = fs.lstatSync(hostDest);
+      if (st.isSymbolicLink()) {
+        fs.unlinkSync(hostDest);
+        removed.push(pluginName);
+      } else if (st.isDirectory()) {
+        const meta = readPluginJsonSafe(hostDest);
+        if (!meta || meta.name === pluginName) {
+          removeDirSafe(hostDest);
+          removed.push(pluginName);
+        }
+      }
+    } catch {}
+  }
+  return removed;
+}
+
+function inspectBundledOfficialPlugins(targetInstallDir) {
+  const hostPluginsRoot = resolveHostPluginsDir();
+  const items = {};
+  for (const pluginName of BUNDLED_OFFICIAL_PLUGINS) {
+    const bundledMeta = readPluginJsonSafe(path.join(targetInstallDir, 'plugins', pluginName));
+    const hostDir = path.join(hostPluginsRoot, pluginName);
+    const hostMeta = readPluginJsonSafe(hostDir);
+    items[pluginName] = {
+      bundledPresent: Boolean(bundledMeta),
+      bundledVersion: bundledMeta?.version || null,
+      hostInstalled: Boolean(hostMeta),
+      hostVersion: hostMeta?.version || null,
+      hostPath: hostMeta ? hostDir : null
+    };
+  }
+  return { hostPluginsDir: hostPluginsRoot, plugins: items };
 }
 
 function sleepSync(ms) {
@@ -1991,6 +2226,12 @@ async function runInstall() {
   if (canWriteUserCfg) {
     writePrivateFileSync(userConfigPath, JSON.stringify(currentCfg, null, 2) + '\n', 'utf8', 0o600);
   }
+
+  const officialPluginsStatus = syncBundledOfficialPlugins(__dirname, targetDir, {
+    deployToHostConfig: !isCustomSandboxTarget,
+    enableTokenSidecar: currentCfg.modules?.tokenAnalytics !== false
+  });
+
   tightenPermissions(targetDir);
 
   const realDaemon = path.join(targetCore, 'daemon.mjs');
@@ -2064,6 +2305,7 @@ async function runInstall() {
         userBackupCreated,
         argvStatus,
         launcherStatus,
+        officialPluginsStatus,
         serviceInfo,
         fonts: fontsReport,
         warnings,
@@ -2467,19 +2709,35 @@ async function runRelaunch() {
   const procsToStop = hostBefore.runningProcesses;
   const home = os.homedir();
 
-  // 写入防重入冷却锁，告知后台守护进程 M2 本次为主动接力重启
+  // 写入防重入冷却锁，告知后台守护进程 M2 本次为主动接力重启（按通道隔离且保留其他通道及历史熔断状态）
   const guardFile = path.join(os.tmpdir(), 'ag-cdp-relaunch-guard.json');
   try {
     const prevGuard = fs.existsSync(guardFile) ? JSON.parse(fs.readFileSync(guardFile, 'utf8')) : {};
     const prevHandled = Array.isArray(prevGuard.handledPids) ? prevGuard.handledPids : [];
+    const relaunchNowMs = Date.now();
+    const targetCh = procsToStop[0]?.channel || (channel === 'insiders' ? 'insiders' : 'stable');
+    const prevByChannel =
+      prevGuard && typeof prevGuard.byChannel === 'object' && !Array.isArray(prevGuard.byChannel)
+        ? { ...prevGuard.byChannel }
+        : {};
+    const prevChEntry =
+      prevByChannel[targetCh] && typeof prevByChannel[targetCh] === 'object' ? prevByChannel[targetCh] : {};
+    prevByChannel[targetCh] = {
+      ...prevChEntry,
+      lastRelaunchAtMs: relaunchNowMs,
+      lastOldPid: procsToStop[0]?.pid || 0,
+      cdpConfirmedAtMs: 0,
+      reason: 'manual-cli-relaunch'
+    };
     writePrivateFileSync(
       guardFile,
       JSON.stringify(
         {
-          lastRelaunchAtMs: Date.now(),
-          lastChannel: channel,
+          lastRelaunchAtMs: relaunchNowMs,
+          lastChannel: targetCh,
           reason: 'manual-cli-relaunch',
-          handledPids: Array.from(new Set([...prevHandled.slice(-15), ...procsToStop.map((p) => p.pid)]))
+          handledPids: Array.from(new Set([...prevHandled.slice(-15), ...procsToStop.map((p) => p.pid)])),
+          byChannel: prevByChannel
         },
         null,
         2
@@ -4615,6 +4873,7 @@ async function runUninstall() {
   removeSystemService();
   stopRunningDaemonProcesses();
   removeCdpLaunchers();
+  removeBundledOfficialPlugins();
   try {
     const cacheDir = path.join(targetDir, '.cache');
     if (fs.existsSync(cacheDir)) fs.rmSync(cacheDir, { recursive: true, force: true });
@@ -4633,7 +4892,7 @@ async function runUninstall() {
       writePrivateFileSync(userConfigPath, origRaw, 'utf8', 0o600);
     } catch {}
   }
-  console.log('[Uninstall] Stopped daemon, removed LaunchAgent & CDP launchers, and unloaded live styles. User config in ~/.gemini/antigravity/theme-patch/user/ is preserved.');
+  console.log('[Uninstall] Stopped daemon, removed LaunchAgent, CDP launchers & bundled official plugins, and unloaded live styles. User config in ~/.gemini/antigravity/theme-patch/user/ is preserved.');
 }
 
 function assertMacOS() {

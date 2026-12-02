@@ -232,7 +232,7 @@ function resolveActiveChannelEndpoints(channelMode = 'auto', userCfg = {}) {
 // ============================================================================
 // 2. 动态构建注入载荷（支持 core/ + user/ 实时合并与热更新签名）
 // ============================================================================
-const BASE_VERSION = '20261130-v6.1.3';
+const BASE_VERSION = '20261202-v6.2.1';
 let cachedBundleSig = '';
 let cachedInjectScript = '';
 let cachedIframeInjectScript = '';
@@ -598,7 +598,7 @@ function getInstalledCurrentVersion() {
   }
   const cleaned = String(BASE_VERSION || '').replace(/-(?:en|stable|insiders|disabled)(?:-.*)?$/i, '');
   const m = cleaned.match(/(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/);
-  return m ? m[1] : '6.1.3';
+  return m ? m[1] : '6.2.1';
 }
 
 function formatCliPathArg(filePath) {
@@ -1181,15 +1181,7 @@ function triggerInPlaceHotUpgradeAsync() {
 let metricsConfigEpoch = 0;
 const metricsCache = new Map(); // dbPath -> { sig, payload }
 const incrementalMetricsMap = new Map(); // dbPath -> { rowCount, maxIdx, userStepsCount, lastUserStepIdx, items, validItems, totalIn, totalCache, totalOut, totalThink, totalResp }
-const tokenAnalyticsDbCache = new Map(); // dbPath -> { sig, parsed, _inc }
-const tokenAnalyticsSummariesCache = new Map(); // summariesDbPath -> { sig, map }
-let lastTokenAnalyticsAccessMs = 0;
-let tokenAnalyticsDiskLoaded = false;
-let tokenAnalyticsPersistTimer = null;
-let tokenAnalyticsFgAbortSeq = 0;
-let tokenAnalyticsLastJsonCache = { dataRef: null, jsonStr: '' };
-let inFlightTokenAnalyticsPromise = null;
-let inFlightTokenAnalyticsKey = '';
+// Legacy modal Token Analytics caches removed in v6.2.0 (migrated to zero-CDP native Sidecar)
 const MAX_METRICS_CACHE_SIZE = 30;
 
 function setMetricsCache(dbPath, entry) {
@@ -2555,11 +2547,14 @@ function rebuildBundleIfNeeded(opts = {}) {
 
   const hostThemeMode = readHostThemeMode();
   const editorsState = getExternalEditorsBundleState();
+  const tokenSidecarInstalled = fs.existsSync(
+    path.join(os.homedir(), '.gemini', 'config', 'plugins', 'chuanban-token-analytics', 'sidecars', 'token_analytics', 'sidecar.json')
+  );
   const updPreloadSig = !SAFE_MODE ? getUpdateStatusPreloadSig() : 'safe';
   const preserveUpdateUiDuringCommit = Boolean(RUN_ONCE && !SAFE_MODE && readActiveUpgradeLock().active);
   const sig =
     [...coreFiles, ...userFiles].map(getFileMtimeSig).join('|') +
-    `|hostTheme:${hostThemeMode || ''}|safe:${SAFE_MODE}|cleanup:${FORCE_CLEANUP ? 1 : 0}|cli:${CLI_CHANNEL || ''}|editors:${editorsState.sig}|upd:${updPreloadSig}|keepUpd:${preserveUpdateUiDuringCommit ? 1 : 0}`;
+    `|hostTheme:${hostThemeMode || ''}|safe:${SAFE_MODE}|cleanup:${FORCE_CLEANUP ? 1 : 0}|cli:${CLI_CHANNEL || ''}|editors:${editorsState.sig}|taSidecar:${tokenSidecarInstalled ? 1 : 0}|upd:${updPreloadSig}|keepUpd:${preserveUpdateUiDuringCommit ? 1 : 0}`;
   if (coreIntegrityOk && sig === cachedBundleSig && cachedInjectScript && cachedIframeInjectScript) {
     return false;
   }
@@ -2745,6 +2740,11 @@ function rebuildBundleIfNeeded(opts = {}) {
     'plugin://swarm--'
   ];
 
+  const tokenPricing =
+    !SAFE_MODE && userCfg.tokenPricing && typeof userCfg.tokenPricing === 'object' && !Array.isArray(userCfg.tokenPricing)
+      ? userCfg.tokenPricing
+      : null;
+
   activeConfig = {
     enabled,
     channel,
@@ -2754,6 +2754,7 @@ function rebuildBundleIfNeeded(opts = {}) {
     metricsMode,
     contextLimit,
     contextLimitOverride,
+    tokenPricing,
     modules,
     themeVars,
     darkThemeVars,
@@ -2800,12 +2801,14 @@ function rebuildBundleIfNeeded(opts = {}) {
         installedLocale,
         i18nOverrideKeys,
         metricsMode,
+        tokenPricing,
         modules: hashModules,
         themeVars,
         darkThemeVars,
         selectors: activeConfig.selectors,
         hostThemeMode,
-        installedEditors
+        installedEditors,
+        tokenSidecarInstalled
       })
     )
     .digest('hex')
@@ -2852,8 +2855,10 @@ function rebuildBundleIfNeeded(opts = {}) {
     i18nOverrideKeys,
     modules,
     installedEditors,
+    tokenSidecarInstalled,
     preserveUpdateUiDuringCommit,
     updateStatus: modules.updateCheck !== false && !SAFE_MODE ? getPublicUpdateStatus() : null,
+    tokenPricing,
     selectors: activeConfig.selectors,
     config: {
       enabled,
@@ -4342,1358 +4347,7 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
   }
 }
 
-// ============================================================================
-// 4.5 SQLite 全量增量 Token 统计分析（系统设置弹窗「Token 统计」Tab）
-// ============================================================================
-
-const TA_MEM_FILE_RE = /(?:^|\/)MEMORY\.md$|\/\.gemini\/antigravity\/knowledge\/|\/memories\//i;
-const TA_SLUG_LABELS = {
-  'gemini-pro-orchestrator': 'Orchestrator (Carbon)',
-  'gemini-pro-orchestrator-neon': 'Orchestrator (Neon)',
-  'gemini-pro-orchestrator-g1-pro': 'Orchestrator (Argon)',
-  'gemini-pro-orchestrator-argon': 'Orchestrator (Argon)',
-  'gemini-pro-orchestrator-carbon': 'Orchestrator (Carbon)',
-  'gemini-flash-worker-agy': 'Gemini 4 Hydrogen (Orchestrator)',
-  'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
-  'gemini-4-hydrogen-low': 'Gemini 4 Hydrogen (Low)',
-  'gemini-4-hydrogen-medium': 'Gemini 4 Hydrogen (Medium)',
-  'gemini-4-hydrogen-high': 'Gemini 4 Hydrogen (High)',
-  'gemini-4-hydrogen-xhigh': 'Gemini 4 Hydrogen (Extra High)',
-  'gemini-4-hydrogen-sonar': 'Gemini 4 Hydrogen (Sonar)',
-  'gemini-4-hydrogen-tiered-high': 'Gemini 4 Hydrogen (High)',
-  'gemini-4-hydrogen-tiered-xhigh': 'Gemini 4 Hydrogen (Extra High)',
-  'gemini-4-argon': 'Gemini 4 Argon',
-  'gemini-4-argon-b': 'Gemini 4 Argon (High)',
-  'gemini-4-argon-low': 'Gemini 4 Argon (Low)',
-  'gemini-4-argon-medium': 'Gemini 4 Argon (Medium)',
-  'gemini-4-argon-high': 'Gemini 4 Argon (High)',
-  'gemini-4-argon-trial': 'Gemini 4 Argon',
-  'gemini-4-carbon': 'Gemini 4 Carbon',
-  'gemini-4-carbon-low': 'Gemini 4 Carbon (Low)',
-  'gemini-4-carbon-medium': 'Gemini 4 Carbon (Medium)',
-  'gemini-4-carbon-high': 'Gemini 4 Carbon (High)',
-  'gemini-4-neon': 'Gemini 4 Neon',
-  'gemini-4-neon-low': 'Gemini 4 Neon (Low)',
-  'gemini-4-neon-medium': 'Gemini 4 Neon (Medium)',
-  'gemini-4-neon-high': 'Gemini 4 Neon (High)',
-  'gemini-4-neon-xhigh': 'Gemini 4 Neon (XHigh)',
-  'gemini-3.8-flash': 'Gemini 3.8 Flash',
-  'gemini-3.8-flash-n': 'Gemini 3.8 Flash',
-  'gemini-3.8-flash-low': 'Gemini 3.8 Flash (Low)',
-  'gemini-3.8-flash-medium': 'Gemini 3.8 Flash (Medium)',
-  'gemini-3.8-flash-high': 'Gemini 3.8 Flash (High)',
-  'gemini-3.8-flash-tiered': 'Gemini 3.8 Flash',
-  'gemini-3.7-flash': 'Gemini 3.7 Flash',
-  'gemini-3.5-flash': 'Gemini 3.5 Flash',
-  'gemini-3.5-flash-lite': 'Gemini 3.5 Flash Lite',
-  'gemini-3-pro': 'Gemini 3 Pro',
-  'gemini-2.5-pro': 'Gemini 2.5 Pro',
-  'claude-sonnet-4-6': 'Claude Sonnet 4.6',
-  'claude-sonnet-5-5': 'Claude Sonnet 5.5',
-  'claude-sonnet-5-5-low': 'Claude Sonnet 5.5 (Low)',
-  'claude-sonnet-5-5-medium': 'Claude Sonnet 5.5 (Medium)',
-  'claude-sonnet-5-5-high': 'Claude Sonnet 5.5 (High)',
-  'claude-opus-4-6': 'Claude Opus 4.6',
-  'claude-opus-4-6-thinking': 'Claude Opus 4.6 (Thinking)',
-  'claude-opus-5-5': 'Claude Opus 5.5',
-  'claude-opus-5-5-low': 'Claude Opus 5.5 (Low)',
-  'claude-opus-5-5-medium': 'Claude Opus 5.5 (Medium)',
-  'claude-opus-5-5-high': 'Claude Opus 5.5 (High)',
-  'claude-opus-5-5-max': 'Claude Opus 5.5 (Max)',
-  'gpt-oss-120b-medium': 'GPT-OSS 120B (Medium)',
-  'gpt-oss-120b-maas': 'GPT-OSS 120B',
-  'gpt-oss-20b-maas': 'GPT-OSS 20B'
-};
-
-const TA_CACHE_SCHEMA_REV = 5;
-const TA_CACHE_FILE = path.join(CACHE_DIR, 'token-analytics-index.json');
-const TA_CACHE_SALT = crypto
-  .createHash('sha1')
-  .update(
-    JSON.stringify({
-      v: BASE_VERSION,
-      rev: TA_CACHE_SCHEMA_REV,
-      slugs: TA_SLUG_LABELS,
-      memRe: TA_MEM_FILE_RE.source
-    })
-  )
-  .digest('hex')
-  .slice(0, 16);
-
-const taParseProtoAll = parseProtoAll;
-
-function taParsePackedVarints(buf) {
-  const out = [];
-  if (!buf || typeof buf.length !== 'number') return out;
-  let i = 0;
-  while (i < buf.length) {
-    let v = 0;
-    let s = 0;
-    while (i < buf.length) {
-      const b = buf[i++];
-      v |= (b & 0x7f) << s;
-      if (!(b & 0x80)) break;
-      s += 7;
-      if (s > 35) return out;
-    }
-    out.push(v);
-  }
-  return out;
-}
-
-function taGetField(fields, num) {
-  return fields.find((x) => x.f === num);
-}
-
-function taGetAllFields(fields, num) {
-  return fields.filter((x) => x.f === num);
-}
-
-function taFieldToStr(f) {
-  return f?.buf ? textDecoder.decode(f.buf) : '';
-}
-
-function taInspectToolArgsForMemory(toolName, argsBuf) {
-  if (/^memory_/i.test(toolName)) return true;
-  if (!argsBuf || argsBuf.length === 0) return false;
-  const headSample = textDecoder.decode(argsBuf.length > 4096 ? argsBuf.subarray(0, 4096) : argsBuf);
-  if (!/memory|memories|knowledge/i.test(headSample)) return false;
-  try {
-    const obj = JSON.parse(textDecoder.decode(argsBuf));
-    const pathVal = String(
-      obj?.Path || obj?.TargetFile || obj?.File || obj?.path || obj?.file_path || obj?.uri || ''
-    ).trim();
-    return Boolean(pathVal && TA_MEM_FILE_RE.test(pathVal));
-  } catch {
-    return false;
-  }
-}
-
-function taInspectStepMetadata(metaBuf, isToolStep) {
-  let ts = 0;
-  let isExitPlan = false;
-  let hasMemoryPath = false;
-  if (!metaBuf || !metaBuf.length) return { ts, isExitPlan, hasMemoryPath };
-  let toolChecked = !isToolStep;
-  for (const fld of taParseProtoAll(metaBuf, true)) {
-    if (ts === 0 && fld.w === 2 && fld.buf.length >= 2 && fld.buf.length <= 24) {
-      const sub = taParseProtoAll(fld.buf);
-      const sec = taGetField(sub, 1)?.v;
-      if (sec && sec > 1700000000 && sec < 1900000000) ts = sec;
-    } else if (!toolChecked && fld.f === 4 && fld.w === 2 && fld.buf.length >= 8) {
-      toolChecked = true;
-      let tName = '';
-      let tArgsBuf = null;
-      for (const tcFld of taParseProtoAll(fld.buf, true)) {
-        if (tcFld.f === 2 && tcFld.w === 2 && !tcFld.partial) {
-          tName = textDecoder.decode(tcFld.buf);
-        } else if (tcFld.f === 3 && tcFld.w === 2) {
-          tArgsBuf = tcFld.buf;
-        }
-      }
-      if (tName === 'exit_plan_mode') isExitPlan = true;
-      hasMemoryPath = taInspectToolArgsForMemory(tName, tArgsBuf);
-    }
-    if (ts > 0 && toolChecked) break;
-  }
-  return { ts, isExitPlan, hasMemoryPath };
-}
-
-function taResolveStepLookup(stepTs, fallbackSec) {
-  const sorted = [...stepTs.keys()].sort((a, b) => a - b);
-  return (stepIdx) => {
-    if (stepTs.has(stepIdx)) return stepTs.get(stepIdx);
-    let lo = 0;
-    let hi = sorted.length - 1;
-    let best = -1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >>> 1;
-      if (sorted[mid] <= stepIdx) {
-        best = mid;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    if (best >= 0) return stepTs.get(sorted[best]);
-    return sorted.length > 0 ? stepTs.get(sorted[0]) : fallbackSec;
-  };
-}
-
-function taExtractUserStepPlanConfig(payloadBuf) {
-  if (!payloadBuf || !payloadBuf.length) return null;
-  const top = taParseProtoAll(payloadBuf);
-  const u19 = taGetField(top, 19);
-  if (!u19?.buf) return null;
-  const u19Fields = taParseProtoAll(u19.buf);
-  let plannerEnum = 0;
-  let execEnum = 0;
-  let planFlag = false;
-  const mc12 = taGetField(u19Fields, 12);
-  if (mc12?.buf) {
-    const mc1 = taGetField(taParseProtoAll(mc12.buf), 1);
-    if (mc1?.buf) {
-      const mcFields = taParseProtoAll(mc1.buf);
-      plannerEnum = taGetField(mcFields, 1)?.v || 0;
-      const f60 = taGetField(mcFields, 60);
-      if (f60?.buf) {
-        execEnum = taGetField(taParseProtoAll(f60.buf), 1)?.v || 0;
-      }
-    }
-  }
-  const u18 = taGetField(u19Fields, 18);
-  if (u18?.buf) {
-    const f3 = taGetField(taParseProtoAll(u18.buf), 3);
-    if (f3?.buf) {
-      const f1 = taGetField(taParseProtoAll(f3.buf), 1);
-      if (f1?.buf) {
-        planFlag = taParseProtoAll(f1.buf).some((x) => x.f === 6 && x.v === 1);
-      }
-    }
-  }
-  return {
-    orchestrator: Boolean(execEnum > 0 || planFlag),
-    plannerEnum,
-    execEnum
-  };
-}
-
-function taResolvePlanStateLookup(planTimeline) {
-  if (!Array.isArray(planTimeline) || planTimeline.length === 0) {
-    return () => null;
-  }
-  return (stepIdx) => {
-    let lo = 0;
-    let hi = planTimeline.length - 1;
-    let best = -1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >>> 1;
-      if (planTimeline[mid].idx <= stepIdx) {
-        best = mid;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    return best >= 0 ? planTimeline[best] : null;
-  };
-}
-
-function taNormalizeSlashPath(raw) {
-  let s = String(raw || '').trim();
-  if (!s) return '';
-  if (s.startsWith('file://')) {
-    s = s.slice(7);
-    try {
-      s = decodeURIComponent(s);
-    } catch {}
-  }
-  s = s.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
-  if (s.length > 1) {
-    s = s.replace(/\/+$/, '');
-  }
-  return s || '/';
-}
-
-const TA_NORMALIZED_OS_TMP = taNormalizeSlashPath(os.tmpdir()).toLowerCase();
-
-function taIsTempPath(p) {
-  if (!p) return false;
-  const low = p.toLowerCase();
-  if (TA_NORMALIZED_OS_TMP && TA_NORMALIZED_OS_TMP.length > 1) {
-    if (low === TA_NORMALIZED_OS_TMP || low.startsWith(`${TA_NORMALIZED_OS_TMP}/`)) return true;
-  }
-  return /^(?:\/private)?\/tmp(?:\/|$)/i.test(low) || /^\/var\/folders(?:\/|$)/i.test(low);
-}
-
-function taParseWorkspaceUrisList(workspaceUris) {
-  if (!workspaceUris) return [];
-  if (Array.isArray(workspaceUris)) {
-    return workspaceUris.map((x) => taNormalizeSlashPath(x)).filter(Boolean);
-  }
-  const str = String(workspaceUris).trim();
-  if (!str) return [];
-  if (str.startsWith('[')) {
-    try {
-      const arr = JSON.parse(str);
-      if (Array.isArray(arr)) {
-        return arr.map((x) => taNormalizeSlashPath(x)).filter(Boolean);
-      }
-    } catch {}
-  }
-  const decoded = taNormalizeSlashPath(str);
-  return decoded ? [decoded] : [];
-}
-
-function taNormalizeProjectInfo(workspaceUris, projectId = '') {
-  const paths = taParseWorkspaceUrisList(workspaceUris);
-  const nonTemp = paths.find((p) => !taIsTempPath(p));
-  const chosen = nonTemp || paths[0] || '';
-  const pid = String(projectId || '').trim();
-
-  if (!chosen || (pid === 'outside-of-project' && !nonTemp)) {
-    return {
-      key: '__none__',
-      name: '未绑定项目',
-      rawBasename: '未绑定项目',
-      path: '',
-      isTemp: false
-    };
-  }
-
-  if (taIsTempPath(chosen)) {
-    return {
-      key: '__tmp__',
-      name: '临时目录 (/tmp)',
-      rawBasename: '临时目录 (/tmp)',
-      path: '/tmp',
-      isTemp: true
-    };
-  }
-
-  const parts = chosen.split('/').filter(Boolean);
-  const base = parts[parts.length - 1] || chosen;
-  return {
-    key: chosen.toLowerCase(),
-    name: base,
-    rawBasename: base,
-    path: chosen,
-    isTemp: false
-  };
-}
-
-function taClassifyModelPool({ label = '', slug = '', modelEnum = '', usedClaude = '', apiProvider = 0 } = {}) {
-  const combined = `${label} ${slug} ${modelEnum}`.toLowerCase();
-  if (combined.includes('argon')) return 'Argon';
-  if (combined.includes('claude') || combined.includes('gpt')) return 'Claude';
-  if (combined.includes('gemini') || combined.includes('orchestrator')) return 'Gemini';
-  if (apiProvider === 26 || apiProvider === 31 || apiProvider === 32) return 'Claude';
-  if (String(usedClaude).toLowerCase() === 'true') return 'Claude';
-  return 'Gemini';
-}
-
-function taNormalizeModelLabel({ label = '', slug = '', modelEnum = '', enumId = 0 } = {}) {
-  const trimmedLabel = String(label || '').trim();
-  if (trimmedLabel) return trimmedLabel;
-  const trimmedSlug = String(slug || '').trim();
-  if (trimmedSlug && TA_SLUG_LABELS[trimmedSlug]) return TA_SLUG_LABELS[trimmedSlug];
-  if (trimmedSlug) return trimmedSlug;
-  if (modelEnum) return String(modelEnum).trim();
-  return `model-${enumId || 'unknown'}`;
-}
-
-function taFormatOrchestratorModelLabel(label) {
-  const trimmed = String(label || '').trim();
-  if (!trimmed || /orchestrator/i.test(trimmed)) return trimmed;
-  let core = trimmed.replace(/^Gemini\s+4\s+/i, '');
-  const parenMatch = core.match(/^(.+?)\s*\(([^()]+)\)$/);
-  if (parenMatch) {
-    core = `${parenMatch[1].trim()} · ${parenMatch[2].trim()}`;
-  }
-  return `Orchestrator (${core})`;
-}
-
-function taResolveCallScenario(callBaseScenario, isSubagent, source) {
-  if (isSubagent) return 'subagent';
-  if (callBaseScenario === 'planning' || callBaseScenario === 'memory') return callBaseScenario;
-  if (source === 'cli') return 'internal';
-  return callBaseScenario || 'internal';
-}
-
-function taParseIsoSeconds(val) {
-  if (!val) return 0;
-  const str = String(val).trim();
-  if (!str || str.startsWith('0001-01-01')) return 0;
-  const ms = Date.parse(str.includes('T') ? str : str.replace(' ', 'T'));
-  if (!Number.isFinite(ms) || ms <= 0) return 0;
-  return Math.floor(ms / 1000);
-}
-
-function taToLocalDateString(tsSec) {
-  const d = new Date(tsSec * 1000);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
-function taReadSummariesIndex(summariesDbPath) {
-  const map = new Map();
-  if (!summariesDbPath || !fs.existsSync(summariesDbPath)) return map;
-  try {
-    withReadOnlyDb(summariesDbPath, 150, (db) => {
-      const rows = db
-        .prepare(
-          `SELECT conversation_id, title, workspace_uris, project_id, source, agent_name,
-                  parent_conversation_id, nesting_depth, last_modified_time
-           FROM conversation_summaries`
-        )
-        .all();
-      for (const r of rows) {
-        if (!r?.conversation_id) continue;
-        map.set(r.conversation_id, {
-          id: r.conversation_id,
-          title: String(r.title || '').trim(),
-          workspaceUris: String(r.workspace_uris || ''),
-          projectId: String(r.project_id || ''),
-          source: String(r.source || '') === 'CORTEX_TRAJECTORY_SOURCE_CLI' ? 'cli' : 'desktop',
-          agentName: String(r.agent_name || '').trim(),
-          parentId: String(r.parent_conversation_id || '').trim(),
-          nestingDepth: Number(r.nesting_depth || 0) || 0,
-          lastModifiedSec: taParseIsoSeconds(r.last_modified_time)
-        });
-      }
-    });
-    return map;
-  } catch {
-    return null;
-  }
-}
-
-function taLoadSummariesCached(summariesDbPath, force) {
-  if (!summariesDbPath) return new Map();
-  const sigInfo = getSqliteFileSig(summariesDbPath);
-  if (!sigInfo) return new Map();
-  const cached = tokenAnalyticsSummariesCache.get(summariesDbPath);
-  if (force !== 'hard' && cached && cached.sig === sigInfo.sig) {
-    return cached.map;
-  }
-  const fresh = taReadSummariesIndex(summariesDbPath);
-  if (fresh) {
-    tokenAnalyticsSummariesCache.set(summariesDbPath, { sig: sigInfo.sig, map: fresh });
-    return fresh;
-  }
-  return cached ? cached.map : new Map();
-}
-
-function taParseGenMetadataRowToCall(row, { lookupTs, lookupPlanState, stepByIdx, compactionStepIndices, trajParentId, state }) {
-  const top = taParseProtoAll(row.data);
-  const chatField = taGetField(top, 1);
-  if (!chatField?.buf) return null;
-  const chat = taParseProtoAll(chatField.buf);
-  const usageField = taGetField(chat, 4);
-  if (!usageField?.buf) return null;
-  const usage = taParseProtoAll(usageField.buf);
-
-  const kv = {};
-  for (const entry of taGetAllFields(chat, 20)) {
-    const pair = taParseProtoAll(entry.buf);
-    const k = taFieldToStr(taGetField(pair, 1));
-    if (k) kv[k] = taFieldToStr(taGetField(pair, 2));
-  }
-
-  const stepIndicesField = taGetField(top, 2);
-  const stepIndices = stepIndicesField?.buf ? taParsePackedVarints(stepIndicesField.buf) : [];
-  const refStep = stepIndices.length > 0 ? stepIndices[0] : Number(kv.last_step_index) || 0;
-  const ts = lookupTs(refStep);
-
-  let hasStep132 = false;
-  let hasStep15 = false;
-  let hasLinkedStep = false;
-  let hasMemoryStep = false;
-  let hasExitPlanStep = false;
-  let hasNearbyCompaction = false;
-  for (const sIdx of stepIndices) {
-    const info = stepByIdx.get(sIdx);
-    if (info) {
-      hasLinkedStep = true;
-      if (info.stepType === 132) hasStep132 = true;
-      else if (info.stepType === 15) hasStep15 = true;
-      if (info.hasMemoryPath) hasMemoryStep = true;
-      if (info.isExitPlan) hasExitPlanStep = true;
-    }
-    if (
-      compactionStepIndices.has(sIdx) ||
-      compactionStepIndices.has(sIdx - 1) ||
-      compactionStepIndices.has(sIdx + 1)
-    ) {
-      hasNearbyCompaction = true;
-    }
-  }
-  if (!hasNearbyCompaction && stepIndices.length === 0 && refStep > 0) {
-    if (
-      compactionStepIndices.has(refStep) ||
-      compactionStepIndices.has(refStep - 1) ||
-      compactionStepIndices.has(refStep + 1)
-    ) {
-      hasNearbyCompaction = true;
-    }
-  }
-
-  const slug = taFieldToStr(taGetField(chat, 19));
-  const rawLabel = taFieldToStr(taGetField(chat, 21));
-  const enumId = taGetField(usage, 1)?.v || taGetField(chat, 3)?.v || 0;
-  const apiProvider = taGetField(usage, 6)?.v || 0;
-  const modelEnum = kv.model_enum || '';
-  const usedClaude = kv.used_claude || '';
-  const baseLabel = taNormalizeModelLabel({ label: rawLabel, slug, modelEnum, enumId });
-  const pool = taClassifyModelPool({ label: baseLabel, slug, modelEnum, usedClaude, apiProvider });
-
-  const slugLower = String(slug || '').toLowerCase();
-  const labelTrim = String(baseLabel || '').trim();
-  const planSt = lookupPlanState(refStep);
-  let isOrchestratorPlanning = false;
-  if (slugLower.includes('worker')) {
-    isOrchestratorPlanning = false;
-  } else if (slugLower.includes('orchestrator') || /^orchestrator\b/i.test(labelTrim)) {
-    isOrchestratorPlanning = true;
-  } else if (hasExitPlanStep) {
-    isOrchestratorPlanning = true;
-  } else if (planSt?.orchestrator) {
-    if (planSt.plannerEnum > 0 && planSt.execEnum > 0 && planSt.plannerEnum !== planSt.execEnum) {
-      isOrchestratorPlanning = enumId === planSt.plannerEnum;
-    } else {
-      isOrchestratorPlanning = Boolean(planSt.inPlanPhase);
-    }
-  }
-
-  let baseScenario = 'internal';
-  if (isOrchestratorPlanning) {
-    baseScenario = 'planning';
-  } else if (hasNearbyCompaction || hasMemoryStep) {
-    baseScenario = 'memory';
-  } else if (hasLinkedStep) {
-    if (hasStep132) baseScenario = 'tools';
-    else if (hasStep15) baseScenario = 'chat';
-  }
-
-  const inTok = taGetField(usage, 2)?.v || 0;
-  const outTok = taGetField(usage, 3)?.v || 0;
-  const cacheRead = taGetField(usage, 5)?.v || 0;
-  const thinkTok = taGetField(usage, 9)?.v || 0;
-  const respTok = taGetField(usage, 10)?.v || 0;
-
-  const subagentType = String(kv.subagent_type || '').trim();
-  const parentCascadeId = String(kv.parent_cascade_id || '').trim();
-  const rootCascadeId = String(kv.root_cascade_id || '').trim();
-  if (!state.firstParentCascadeId && parentCascadeId) state.firstParentCascadeId = parentCascadeId;
-  if (!state.firstRootCascadeId && rootCascadeId) state.firstRootCascadeId = rootCascadeId;
-  if (!state.firstSubagentType && subagentType) state.firstSubagentType = subagentType;
-  if (inTok === 0 && cacheRead === 0 && outTok === 0) return null;
-
-  const isSubagentCall = Boolean(trajParentId || state.firstParentCascadeId || subagentType);
-  const finalModelLabel =
-    isOrchestratorPlanning && !isSubagentCall ? taFormatOrchestratorModelLabel(baseLabel) : baseLabel;
-
-  return {
-    gIdx: row.idx,
-    ts,
-    model: finalModelLabel,
-    pool,
-    inTok,
-    cacheRead,
-    outTok,
-    thinkTok,
-    respTok,
-    total: inTok + cacheRead + outTok,
-    weighted: Math.round(inTok + 0.1 * cacheRead + 6 * outTok),
-    billable: inTok + outTok,
-    baseScenario,
-    subagentType
-  };
-}
-
-function taIngestStepRow(row, stepTs, stepByIdx, compactionStepIndices, planTimeline, planCursor) {
-  const { ts, isExitPlan, hasMemoryPath } = taInspectStepMetadata(row.metadata, row.step_type === 132);
-  if (ts > 0) stepTs.set(row.idx, ts);
-  if (row.step_type === 23) compactionStepIndices.add(row.idx);
-  if (row.step_type === 14 && row.step_payload) {
-    const cfg = taExtractUserStepPlanConfig(row.step_payload);
-    if (cfg) {
-      planCursor.cur = { ...cfg, inPlanPhase: cfg.orchestrator };
-      planTimeline.push({ ...planCursor.cur, idx: row.idx });
-    }
-  } else if (row.step_type === 101 && row.step_payload && planCursor.cur.orchestrator) {
-    const headStr = textDecoder.decode(row.step_payload);
-    if (headStr.includes('Plan mode is off:') && planCursor.cur.inPlanPhase) {
-      planCursor.cur = { ...planCursor.cur, inPlanPhase: false };
-      planTimeline.push({ ...planCursor.cur, idx: row.idx });
-    } else if (headStr.includes('[plan review]') && !planCursor.cur.inPlanPhase) {
-      planCursor.cur = { ...planCursor.cur, inPlanPhase: true };
-      planTimeline.push({ ...planCursor.cur, idx: row.idx });
-    }
-  }
-  stepByIdx.set(row.idx, { stepType: row.step_type, hasMemoryPath, isExitPlan });
-}
-
-function taParseConversationDetailDb(dbPath, statInfo, prevCacheEntry = null) {
-  const dbId = path.basename(dbPath, '.db');
-  try {
-    return withReadOnlyDb(dbPath, 150, (db) => {
-      const fallbackSec = Math.floor((statInfo?.mtimeMs || fs.statSync(dbPath).mtimeMs || Date.now()) / 1000);
-
-      let trajParentId = '';
-      let trajRootId = '';
-      let trajWorkspaceUri = '';
-      let trajProjectId = '';
-      try {
-        const mrow = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
-        if (mrow?.data) {
-          const mf = taParseProtoAll(mrow.data);
-          trajParentId = taFieldToStr(taGetField(mf, 5)).trim();
-          trajRootId = taFieldToStr(taGetField(mf, 6)).trim();
-          trajWorkspaceUri = taFieldToStr(taGetField(mf, 7)).trim();
-          trajProjectId = taFieldToStr(taGetField(mf, 18)).trim();
-          if (!trajWorkspaceUri) {
-            const wsField = taGetField(mf, 1);
-            if (wsField?.buf) {
-              const wsSub = taParseProtoAll(wsField.buf);
-              trajWorkspaceUri =
-                taFieldToStr(taGetField(wsSub, 1)).trim() || taFieldToStr(taGetField(wsSub, 2)).trim();
-            }
-          }
-        }
-      } catch {}
-
-      const gmStat = db.prepare('SELECT COUNT(*) AS cnt, COALESCE(MAX(idx), -1) AS maxIdx FROM gen_metadata').get();
-      const genCount = Number(gmStat?.cnt || 0);
-      const maxGenIdx = Number(gmStat?.maxIdx ?? -1);
-      if (genCount === 0) {
-        return {
-          ok: true,
-          dbId,
-          mtimeSec: fallbackSec,
-          trajMeta: {
-            parentId: trajParentId,
-            rootId: trajRootId,
-            subagentType: '',
-            workspaceUri: trajWorkspaceUri,
-            projectId: trajProjectId
-          },
-          calls: [],
-          _inc: null
-        };
-      }
-
-      const stStat = db.prepare('SELECT COUNT(*) AS cnt, COALESCE(MAX(idx), -1) AS maxIdx FROM steps').get();
-      const stepCount = Number(stStat?.cnt || 0);
-      const maxStepIdx = Number(stStat?.maxIdx ?? -1);
-
-      const prevInc = prevCacheEntry?._inc;
-      const prevParsed = prevCacheEntry?.parsed;
-      const startStepIdx = prevInc ? Math.max(0, prevInc.maxStepIdx - 4) : 0;
-      const startGenIdx = prevInc ? Math.max(0, prevInc.maxGenIdx - 1) : 0;
-      let anchorValid = false;
-      if (
-        prevInc &&
-        prevParsed?.ok &&
-        genCount >= prevInc.genCount &&
-        maxGenIdx >= prevInc.maxGenIdx &&
-        stepCount >= prevInc.stepCount &&
-        maxStepIdx >= prevInc.maxStepIdx
-      ) {
-        if (startGenIdx > 0 && prevInc.anchorIdx >= 0) {
-          const prefixCnt = db.prepare('SELECT COUNT(*) AS cnt FROM gen_metadata WHERE idx < ?').get(startGenIdx)?.cnt ?? -1;
-          const aRow = db
-            .prepare('SELECT length(data) AS len, hex(substr(data, 1, 24)) AS hex FROM gen_metadata WHERE idx = ?')
-            .get(prevInc.anchorIdx);
-          anchorValid = Boolean(
-            prefixCnt === prevInc.frozenGenCount &&
-              aRow &&
-              aRow.len === prevInc.anchorLen &&
-              aRow.hex === prevInc.anchorHex
-          );
-        } else {
-          anchorValid = startGenIdx === 0;
-        }
-      }
-
-      if (anchorValid) {
-        // 回退重读末尾 2 条 gen_metadata 与末尾 5 条 steps，兼顾邻近压缩步 (sIdx+1) 与流式尾行原地更新，并精确拦截 Undo 重写
-        const deltaSteps = db
-          .prepare(
-            `SELECT idx, step_type, metadata,
-                    CASE
-                      WHEN step_type = 14 THEN step_payload
-                      WHEN step_type = 101 THEN substr(step_payload, 1, 1024)
-                      ELSE NULL
-                    END AS step_payload
-             FROM steps
-             WHERE idx >= ?
-             ORDER BY idx ASC`
-          )
-          .all(startStepIdx);
-        const deltaGenRows = db
-          .prepare('SELECT idx, data FROM gen_metadata WHERE idx >= ? ORDER BY idx ASC')
-          .all(startGenIdx);
-
-        const baseCalls = prevParsed.calls.filter((c) => typeof c.gIdx === 'number' && c.gIdx < startGenIdx);
-        if (baseCalls.length + deltaGenRows.length <= genCount) {
-          const stepTs = new Map(prevInc.stepTs);
-          const stepByIdx = new Map(prevInc.stepByIdx);
-          const compactionStepIndices = new Set(prevInc.compactionStepIndices);
-          for (const k of [...stepTs.keys()]) {
-            if (k >= startStepIdx) stepTs.delete(k);
-          }
-          for (const k of [...stepByIdx.keys()]) {
-            if (k >= startStepIdx) stepByIdx.delete(k);
-          }
-          for (const k of [...compactionStepIndices]) {
-            if (k >= startStepIdx) compactionStepIndices.delete(k);
-          }
-          const planTimeline = prevInc.planTimeline.filter((p) => p.idx < startStepIdx);
-          let seedCur = { orchestrator: false, plannerEnum: 0, execEnum: 0, inPlanPhase: false };
-          if (planTimeline.length > 0) {
-            const lastPt = planTimeline[planTimeline.length - 1];
-            seedCur = {
-              orchestrator: Boolean(lastPt.orchestrator),
-              plannerEnum: lastPt.plannerEnum || 0,
-              execEnum: lastPt.execEnum || 0,
-              inPlanPhase: Boolean(lastPt.inPlanPhase)
-            };
-          }
-          const planCursor = { cur: seedCur };
-          for (const row of deltaSteps) {
-            taIngestStepRow(row, stepTs, stepByIdx, compactionStepIndices, planTimeline, planCursor);
-          }
-          const lookupTs = taResolveStepLookup(stepTs, fallbackSec);
-          const lookupPlanState = taResolvePlanStateLookup(planTimeline);
-          const lineageState = {
-            firstParentCascadeId: prevInc.firstParentCascadeId || '',
-            firstRootCascadeId: prevInc.firstRootCascadeId || '',
-            firstSubagentType: prevInc.firstSubagentType || ''
-          };
-          for (const row of deltaGenRows) {
-            const c = taParseGenMetadataRowToCall(row, {
-              lookupTs,
-              lookupPlanState,
-              stepByIdx,
-              compactionStepIndices,
-              trajParentId,
-              state: lineageState
-            });
-            if (c) baseCalls.push(c);
-          }
-          const nextStartGenIdx = Math.max(0, maxGenIdx - 1);
-          const nextFrozenCnt = nextStartGenIdx > 0
-            ? db.prepare('SELECT COUNT(*) AS cnt FROM gen_metadata WHERE idx < ?').get(nextStartGenIdx)?.cnt ?? 0
-            : 0;
-          const nextFrozenRow = nextStartGenIdx > 0
-            ? db
-                .prepare('SELECT idx, length(data) AS len, hex(substr(data, 1, 24)) AS hex FROM gen_metadata WHERE idx < ? ORDER BY idx DESC LIMIT 1')
-                .get(nextStartGenIdx)
-            : null;
-          return {
-            ok: true,
-            dbId,
-            mtimeSec: fallbackSec,
-            trajMeta: {
-              parentId: trajParentId || lineageState.firstParentCascadeId,
-              rootId: trajRootId || lineageState.firstRootCascadeId,
-              subagentType: lineageState.firstSubagentType,
-              workspaceUri: trajWorkspaceUri,
-              projectId: trajProjectId
-            },
-            calls: baseCalls,
-            _inc: {
-              genCount,
-              maxGenIdx,
-              stepCount,
-              maxStepIdx,
-              frozenGenCount: nextFrozenCnt,
-              anchorIdx: nextFrozenRow ? nextFrozenRow.idx : -1,
-              anchorLen: nextFrozenRow ? nextFrozenRow.len : 0,
-              anchorHex: nextFrozenRow ? nextFrozenRow.hex : '',
-              stepTs,
-              stepByIdx,
-              compactionStepIndices,
-              planTimeline,
-              firstParentCascadeId: lineageState.firstParentCascadeId,
-              firstRootCascadeId: lineageState.firstRootCascadeId,
-              firstSubagentType: lineageState.firstSubagentType
-            }
-          };
-        }
-      }
-
-      const stepTs = new Map();
-      const stepByIdx = new Map();
-      const compactionStepIndices = new Set();
-      const planTimeline = [];
-      const planCursor = { cur: { orchestrator: false, plannerEnum: 0, execEnum: 0, inPlanPhase: false } };
-
-      // 整列读取 metadata（保障 100% exit_plan_mode 与长工具参数零截断丢失），CASE 跳过占全库 92% 体积的 step_type=132 step_payload 溢出页；
-      // 使用 .all() 避免 Node 22.13~22.14 StatementSync.iterate() 链式临时对象在循环内遭 V8 GC 提前析构触发原生崩溃
-      for (const row of db
-        .prepare(
-          `SELECT idx, step_type, metadata,
-                  CASE
-                    WHEN step_type = 14 THEN step_payload
-                    WHEN step_type = 101 THEN substr(step_payload, 1, 1024)
-                    ELSE NULL
-                  END AS step_payload
-           FROM steps
-           ORDER BY idx ASC`
-        )
-        .all()) {
-        taIngestStepRow(row, stepTs, stepByIdx, compactionStepIndices, planTimeline, planCursor);
-      }
-      const lookupTs = taResolveStepLookup(stepTs, fallbackSec);
-      const lookupPlanState = taResolvePlanStateLookup(planTimeline);
-
-      const calls = [];
-      const lineageState = {
-        firstParentCascadeId: '',
-        firstRootCascadeId: '',
-        firstSubagentType: ''
-      };
-
-      const allGenRows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
-      for (const row of allGenRows) {
-        const c = taParseGenMetadataRowToCall(row, {
-          lookupTs,
-          lookupPlanState,
-          stepByIdx,
-          compactionStepIndices,
-          trajParentId,
-          state: lineageState
-        });
-        if (c) calls.push(c);
-      }
-
-      const nextStartGenIdx = Math.max(0, maxGenIdx - 1);
-      let fullFrozenCnt = 0;
-      let lastFrozenGen = null;
-      if (nextStartGenIdx > 0) {
-        for (const row of allGenRows) {
-          if (row.idx < nextStartGenIdx) {
-            fullFrozenCnt += 1;
-            lastFrozenGen = row;
-          }
-        }
-      }
-      const fullAnchorIdx = lastFrozenGen ? lastFrozenGen.idx : -1;
-      const fullAnchorLen = lastFrozenGen?.data ? lastFrozenGen.data.length : 0;
-      const fullAnchorHex =
-        lastFrozenGen?.data
-          ? Buffer.from(lastFrozenGen.data.subarray(0, Math.min(24, lastFrozenGen.data.length))).toString('hex').toUpperCase()
-          : '';
-
-      return {
-        ok: true,
-        dbId,
-        mtimeSec: fallbackSec,
-        trajMeta: {
-          parentId: trajParentId || lineageState.firstParentCascadeId,
-          rootId: trajRootId || lineageState.firstRootCascadeId,
-          subagentType: lineageState.firstSubagentType,
-          workspaceUri: trajWorkspaceUri,
-          projectId: trajProjectId
-        },
-        calls,
-        _inc: {
-          genCount,
-          maxGenIdx,
-          stepCount,
-          maxStepIdx,
-          frozenGenCount: fullFrozenCnt,
-          anchorIdx: fullAnchorIdx,
-          anchorLen: fullAnchorLen,
-          anchorHex: fullAnchorHex,
-          stepTs,
-          stepByIdx,
-          compactionStepIndices,
-          planTimeline,
-          firstParentCascadeId: lineageState.firstParentCascadeId,
-          firstRootCascadeId: lineageState.firstRootCascadeId,
-          firstSubagentType: lineageState.firstSubagentType
-        }
-      };
-    });
-  } catch (err) {
-    return {
-      ok: false,
-      dbId,
-      error: err?.message || String(err)
-    };
-  }
-}
-
-function taChooseCanonicalProjectNames(projVotes) {
-  const canonical = new Map();
-  for (const [key, voteMap] of projVotes.entries()) {
-    const candidates = [...voteMap.entries()].sort((a, b) => {
-      if (b[1] !== a[1]) return b[1] - a[1];
-      const aUpper = /^[A-Z]/.test(a[0]) ? 1 : 0;
-      const bUpper = /^[A-Z]/.test(b[0]) ? 1 : 0;
-      if (bUpper !== aUpper) return bUpper - aUpper;
-      return a[0].localeCompare(b[0]);
-    });
-    canonical.set(key, candidates[0]?.[0] || key);
-  }
-  return canonical;
-}
-
-const yieldEventLoop = () => new Promise((resolve) => setImmediate(resolve));
-
-async function loadTokenAnalyticsDiskCacheIfNeeded(force) {
-  if (SAFE_MODE) return;
-  if (force === 'hard') {
-    tokenAnalyticsDbCache.clear();
-    tokenAnalyticsSummariesCache.clear();
-    tokenAnalyticsDiskLoaded = true;
-    return;
-  }
-  if (tokenAnalyticsDiskLoaded || tokenAnalyticsDbCache.size > 0) return;
-  tokenAnalyticsDiskLoaded = true;
-  try {
-    const raw = await fs.promises.readFile(TA_CACHE_FILE, 'utf8');
-    const obj = JSON.parse(raw);
-    if (!obj || obj.salt !== TA_CACHE_SALT || !obj.entries || typeof obj.entries !== 'object') {
-      await fs.promises.unlink(TA_CACHE_FILE).catch(() => {});
-      return;
-    }
-    for (const [dbPath, item] of Object.entries(obj.entries)) {
-      if (item && typeof item.sig === 'string' && item.parsed?.ok && Array.isArray(item.parsed.calls)) {
-        tokenAnalyticsDbCache.set(dbPath, { sig: item.sig, parsed: item.parsed, _inc: null });
-      }
-    }
-  } catch (err) {
-    if (err && err.code !== 'ENOENT') {
-      await fs.promises.unlink(TA_CACHE_FILE).catch(() => {});
-    }
-  }
-}
-
-let tokenAnalyticsFlushInFlight = false;
-let tokenAnalyticsFlushPending = false;
-
-async function flushTokenAnalyticsDiskCacheAsync() {
-  if (SAFE_MODE || RUN_ONCE || daemonExiting || tokenAnalyticsDbCache.size === 0) return;
-  if (tokenAnalyticsFlushInFlight) {
-    tokenAnalyticsFlushPending = true;
-    return;
-  }
-  tokenAnalyticsFlushInFlight = true;
-  try {
-    do {
-      tokenAnalyticsFlushPending = false;
-      if (SAFE_MODE || RUN_ONCE || daemonExiting || tokenAnalyticsDbCache.size === 0) break;
-      const entries = Object.create(null);
-      for (const [dbPath, item] of tokenAnalyticsDbCache.entries()) {
-        if (item && item.sig && item.parsed?.ok) {
-          entries[dbPath] = { sig: item.sig, parsed: item.parsed };
-        }
-      }
-      const tmpFile = `${TA_CACHE_FILE}.${process.pid}.${Date.now()}.tmp`;
-      try {
-        await fs.promises.mkdir(CACHE_DIR, { recursive: true, mode: 0o700 });
-        await fs.promises.chmod(CACHE_DIR, 0o700).catch(() => {});
-        const payloadStr = JSON.stringify({ salt: TA_CACHE_SALT, updatedAt: Date.now(), entries });
-        await fs.promises.writeFile(tmpFile, payloadStr, { encoding: 'utf8', mode: 0o600 });
-        await fs.promises.chmod(tmpFile, 0o600).catch(() => {});
-        await fs.promises.rename(tmpFile, TA_CACHE_FILE);
-      } catch {
-        await fs.promises.unlink(tmpFile).catch(() => {});
-      }
-    } while (tokenAnalyticsFlushPending);
-  } finally {
-    tokenAnalyticsFlushInFlight = false;
-  }
-}
-
-function scheduleTokenAnalyticsDiskPersist() {
-  if (SAFE_MODE || RUN_ONCE || daemonExiting) return;
-  if (tokenAnalyticsPersistTimer) clearTimeout(tokenAnalyticsPersistTimer);
-  tokenAnalyticsPersistTimer = setTimeout(() => {
-    tokenAnalyticsPersistTimer = null;
-    void flushTokenAnalyticsDiskCacheAsync();
-  }, 2000);
-  if (typeof tokenAnalyticsPersistTimer.unref === 'function') {
-    tokenAnalyticsPersistTimer.unref();
-  }
-}
-
-async function queryTokenAnalytics(
-  endpoint,
-  {
-    maxDays = 365,
-    force = false,
-    silent = false,
-    _fgSeq = tokenAnalyticsFgAbortSeq,
-    nowSec = Math.floor(Date.now() / 1000)
-  } = {}
-) {
-  const isAborted = () => _fgSeq !== tokenAnalyticsFgAbortSeq;
-  let aborted = false;
-  void silent;
-  lastTokenAnalyticsAccessMs = Date.now();
-  const t0 = performance.now();
-  await loadTokenAnalyticsDiskCacheIfNeeded(force);
-  let sliceStartMs = performance.now();
-  const primaryDir =
-    endpoint?.conversationsDir || path.join(os.homedir(), endpoint?.geminiSubDir || '.gemini/antigravity', 'conversations');
-
-  const summaries = new Map();
-  const dbCandidateById = new Map(); // dbId -> { dbPath, sigInfo }
-  const allKnownDbIds = new Set();
-
-  let dirExists = false;
-  try {
-    dirExists = Boolean(primaryDir && fs.existsSync(primaryDir));
-  } catch {
-    dirExists = false;
-  }
-
-  if (dirExists) {
-    const sumPath = path.join(path.dirname(primaryDir), 'conversation_summaries.db');
-    const sumMap = taLoadSummariesCached(sumPath, force);
-    for (const [k, v] of sumMap.entries()) {
-      if (!summaries.has(k)) summaries.set(k, v);
-    }
-
-    let entries = [];
-    try {
-      entries = fs
-        .readdirSync(primaryDir)
-        .filter((name) => name.endsWith('.db'))
-        .sort((a, b) => {
-          const tsA = summaries.get(a.slice(0, -3))?.lastModifiedSec || 0;
-          const tsB = summaries.get(b.slice(0, -3))?.lastModifiedSec || 0;
-          return tsB - tsA || a.localeCompare(b);
-        });
-      for (const fileName of entries) {
-        allKnownDbIds.add(fileName.slice(0, -3));
-      }
-    } catch {
-      entries = [];
-    }
-
-    let statIter = 0;
-    for (const fileName of entries) {
-      if (isAborted()) {
-        aborted = true;
-        break;
-      }
-      const dbPath = path.join(primaryDir, fileName);
-      const dbId = path.basename(fileName, '.db');
-      const sigInfo = getSqliteFileSig(dbPath);
-      if (!sigInfo) continue;
-      const existing = dbCandidateById.get(dbId);
-      if (!existing || sigInfo.mtimeMs > existing.sigInfo.mtimeMs) {
-        dbCandidateById.set(dbId, { dbPath, sigInfo });
-      }
-      statIter += 1;
-      if (statIter % 80 === 0 && performance.now() - sliceStartMs >= 16) {
-        await yieldEventLoop();
-        sliceStartMs = performance.now();
-      }
-    }
-  }
-
-  const activePaths = new Set();
-  const parsedDbs = [];
-  const failedDbs = [];
-  let cacheHits = 0;
-  let cacheMisses = 0;
-  let missesSinceYield = 0;
-
-  // 按最新修改时间优先解析，每处理 8 个未命中库或单切片达 16ms 即让出事件循环，保障主窗口胶囊与 BrowserWatcher 零阻塞
-  const dbEntries = [...dbCandidateById.values()].sort(
-    (a, b) => (b.sigInfo.mtimeMs || 0) - (a.sigInfo.mtimeMs || 0) || a.dbPath.localeCompare(b.dbPath)
-  );
-  for (const { dbPath, sigInfo } of dbEntries) {
-    if (isAborted()) {
-      aborted = true;
-      break;
-    }
-    activePaths.add(dbPath);
-    const cached = force !== 'hard' ? tokenAnalyticsDbCache.get(dbPath) : null;
-    if (cached && cached.sig === sigInfo.sig) {
-      cacheHits += 1;
-      parsedDbs.push(cached.parsed);
-      continue;
-    }
-
-    cacheMisses += 1;
-    missesSinceYield += 1;
-    const rawResult = taParseConversationDetailDb(dbPath, sigInfo, force !== 'hard' ? cached : null);
-    if (rawResult.ok) {
-      const { _inc, ...compactParsed } = rawResult;
-      const keepInc = _inc && Date.now() - (sigInfo.mtimeMs || 0) < 86400000 ? _inc : null;
-      tokenAnalyticsDbCache.set(dbPath, { sig: sigInfo.sig, parsed: compactParsed, _inc: keepInc });
-      parsedDbs.push(compactParsed);
-    } else if (cached?.parsed) {
-      parsedDbs.push(cached.parsed);
-    } else {
-      failedDbs.push({ dbId: rawResult.dbId, error: rawResult.error });
-    }
-
-    if (missesSinceYield >= 8 || performance.now() - sliceStartMs >= 16) {
-      await yieldEventLoop();
-      sliceStartMs = performance.now();
-      missesSinceYield = 0;
-    }
-  }
-
-  let prunedCount = 0;
-  if (!aborted) {
-    for (const oldPath of tokenAnalyticsDbCache.keys()) {
-      if (!activePaths.has(oldPath)) {
-        tokenAnalyticsDbCache.delete(oldPath);
-        prunedCount += 1;
-      }
-    }
-  }
-
-  if (cacheMisses > 0 || prunedCount > 0 || force === 'hard') {
-    scheduleTokenAnalyticsDiskPersist();
-  }
-
-  const cutoffSec = maxDays > 0 ? nowSec - maxDays * 86400 : 0;
-
-  const rawMetaById = new Map();
-  for (const parsed of parsedDbs) {
-    const id = parsed.dbId;
-    const sum = summaries.get(id);
-
-    const parentId = sum?.parentId || parsed.trajMeta.parentId || '';
-    const rawRoot = parsed.trajMeta.rootId || '';
-    const agentName = sum?.agentName || parsed.trajMeta.subagentType || '';
-    const isSubagent = Boolean(
-      (sum && sum.nestingDepth > 0) ||
-        parentId ||
-        agentName ||
-        (rawRoot && rawRoot !== id)
-    );
-    const source = sum?.source || 'desktop';
-    const workspaceUris = sum?.workspaceUris || parsed.trajMeta.workspaceUri || '';
-    const projectId = sum?.projectId || parsed.trajMeta.projectId || '';
-    const proj = taNormalizeProjectInfo(workspaceUris, projectId);
-
-    rawMetaById.set(id, {
-      id,
-      title: sum?.title || '',
-      source,
-      agentName,
-      parentId,
-      rawRoot,
-      isSubagent,
-      proj,
-      parsed
-    });
-  }
-
-  const resolvedMetaById = new Map();
-  const projectRegistry = new Map();
-
-  function resolveRootId(id) {
-    const seen = new Set();
-    let cur = id;
-    while (cur && !seen.has(cur)) {
-      seen.add(cur);
-      const m = rawMetaById.get(cur);
-      if (!m) break;
-      if (m.parentId && rawMetaById.has(m.parentId) && m.parentId !== cur) {
-        cur = m.parentId;
-        continue;
-      }
-      if (m.rawRoot && rawMetaById.has(m.rawRoot) && m.rawRoot !== cur) {
-        cur = m.rawRoot;
-        continue;
-      }
-      return cur;
-    }
-    const m = rawMetaById.get(id);
-    return m?.parentId || m?.rawRoot || id;
-  }
-
-  for (const [id, m] of rawMetaById.entries()) {
-    const rootId = resolveRootId(id);
-    let proj = m.proj;
-    if (proj.key === '__none__' && rootId !== id && rawMetaById.has(rootId)) {
-      proj = rawMetaById.get(rootId).proj;
-    }
-    if (!projectRegistry.has(proj.key)) {
-      projectRegistry.set(proj.key, {
-        key: proj.key,
-        path: proj.path,
-        isTemp: proj.isTemp,
-        votes: new Map()
-      });
-    }
-    const reg = projectRegistry.get(proj.key);
-    reg.votes.set(proj.rawBasename, (reg.votes.get(proj.rawBasename) || 0) + 1);
-    if (!reg.path && proj.path) reg.path = proj.path;
-
-    const fallbackTitle = m.isSubagent
-      ? `${m.agentName || 'subagent'} 子任务 (${id.slice(0, 8)})`
-      : `会话 ${id.slice(0, 8)}`;
-
-    resolvedMetaById.set(id, {
-      id,
-      title: m.title || fallbackTitle,
-      source: m.source,
-      agentName: m.agentName,
-      parentId: m.parentId || (m.isSubagent && rootId !== id ? rootId : ''),
-      rootId,
-      isSubagent: m.isSubagent,
-      projectKey: proj.key,
-      parsed: m.parsed
-    });
-  }
-
-  const projVotes = new Map([...projectRegistry.entries()].map(([k, v]) => [k, v.votes]));
-  const canonicalProjectNames = taChooseCanonicalProjectNames(projVotes);
-
-  const projects = [...projectRegistry.values()]
-    .map((p) => ({
-      key: p.key,
-      name: p.key === '__none__' ? '未绑定项目' : p.key === '__tmp__' ? '临时目录 (/tmp)' : canonicalProjectNames.get(p.key),
-      path: p.path,
-      isTemp: p.isTemp
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
-  const projNameByKey = new Map(projects.map((p) => [p.key, p.name]));
-
-  const factsMap = new Map();
-  const conversations = {};
-  const dailyMap = new Map();
-  let totalCalls = 0;
-
-  for (const meta of resolvedMetaById.values()) {
-    const windowCalls = cutoffSec > 0 ? meta.parsed.calls.filter((c) => c.ts >= cutoffSec) : meta.parsed.calls;
-    if (windowCalls.length === 0) continue;
-
-    let lastTs = 0;
-    const modelSet = new Set();
-
-    for (const c of windowCalls) {
-      totalCalls += 1;
-      if (c.ts > lastTs) lastTs = c.ts;
-      modelSet.add(c.model);
-
-      const callIsSubagent = meta.isSubagent || Boolean(c.subagentType);
-      const rawSubType =
-        c.subagentType === 'worker' && meta.agentName ? meta.agentName : c.subagentType || meta.agentName;
-      const subagentType = callIsSubagent ? rawSubType || 'subagent' : '';
-      const scenario = taResolveCallScenario(c.baseScenario, callIsSubagent, meta.source);
-      const date = taToLocalDateString(c.ts || meta.parsed.mtimeSec);
-      const fKey = `${date}\x00${meta.id}\x00${c.model}\x00${c.pool}\x00${scenario}\x00${subagentType}`;
-      let fact = factsMap.get(fKey);
-      if (!fact) {
-        fact = {
-          date,
-          cid: meta.id,
-          model: c.model,
-          pool: c.pool,
-          scenario,
-          subagentType,
-          calls: 0,
-          inTok: 0,
-          cacheRead: 0,
-          outTok: 0,
-          thinkTok: 0,
-          respTok: 0,
-          total: 0,
-          weighted: 0,
-          billable: 0
-        };
-        factsMap.set(fKey, fact);
-      }
-      fact.calls += 1;
-      fact.inTok += c.inTok;
-      fact.cacheRead += c.cacheRead;
-      fact.outTok += c.outTok;
-      fact.thinkTok += c.thinkTok;
-      fact.respTok += c.respTok;
-      fact.total += c.total;
-      fact.weighted += c.weighted;
-      fact.billable += c.billable;
-
-      let dAcc = dailyMap.get(date);
-      if (!dAcc) {
-        dAcc = { date, calls: 0, inTok: 0, cacheRead: 0, outTok: 0, total: 0, weighted: 0, billable: 0 };
-        dailyMap.set(date, dAcc);
-      }
-      dAcc.calls += 1;
-      dAcc.inTok += c.inTok;
-      dAcc.cacheRead += c.cacheRead;
-      dAcc.outTok += c.outTok;
-      dAcc.total += c.total;
-      dAcc.weighted += c.weighted;
-      dAcc.billable += c.billable;
-    }
-
-    conversations[meta.id] = {
-      id: meta.id,
-      title: meta.title,
-      projectKey: meta.projectKey,
-      projectName: projNameByKey.get(meta.projectKey) || '未绑定项目',
-      source: meta.source,
-      isSubagent: meta.isSubagent,
-      agentName: meta.agentName,
-      parentId: meta.parentId,
-      rootId: meta.rootId,
-      lastTs,
-      models: [...modelSet]
-    };
-  }
-
-  const facts = [...factsMap.values()].sort((a, b) => {
-    if (b.date !== a.date) return b.date.localeCompare(a.date);
-    return b.weighted - a.weighted;
-  });
-  const dailySummary = [...dailyMap.values()].sort((a, b) => a.date.localeCompare(b.date));
-
-  const usedProjectKeys = new Set(Object.values(conversations).map((c) => c.projectKey));
-  const activeProjects = projects.filter((p) => usedProjectKeys.has(p.key));
-
-  return {
-    version: 1,
-    generatedAt: new Date(nowSec * 1000).toISOString(),
-    nowSec,
-    defaultMetric: 'weighted',
-    elapsedMs: Number((performance.now() - t0).toFixed(2)),
-    stats: {
-      dbCount: Math.max(allKnownDbIds.size, parsedDbs.length, dbEntries.length),
-      scannedDbs: parsedDbs.length,
-      failedDbs: failedDbs.length,
-      deferredDbs: 0,
-      warmupPending: false,
-      totalCalls,
-      conversationCount: Object.keys(conversations).length,
-      projectCount: activeProjects.length,
-      cacheHits,
-      cacheMisses
-    },
-    projects: activeProjects,
-    conversations,
-    facts,
-    dailySummary
-  };
-}
-
-function runTokenAnalyticsQuery(endpoint, opts = {}) {
-  const key = `${endpoint?.channel || 'default'}|${endpoint?.conversationsDir || ''}|${opts.maxDays || 365}`;
-  if (!opts.force && inFlightTokenAnalyticsPromise && inFlightTokenAnalyticsKey === key) {
-    return inFlightTokenAnalyticsPromise;
-  }
-  if (opts.force && inFlightTokenAnalyticsPromise) {
-    tokenAnalyticsFgAbortSeq += 1;
-  }
-  const myFgSeq = tokenAnalyticsFgAbortSeq;
-  const prevFgPromise = inFlightTokenAnalyticsPromise;
-  const run = (async () => {
-    if (prevFgPromise) {
-      try {
-        await prevFgPromise;
-      } catch {}
-    }
-    return queryTokenAnalytics(endpoint, { ...opts, _fgSeq: myFgSeq });
-  })();
-  inFlightTokenAnalyticsKey = key;
-  inFlightTokenAnalyticsPromise = run;
-  run
-    .finally(() => {
-      if (inFlightTokenAnalyticsPromise === run) {
-        inFlightTokenAnalyticsPromise = null;
-        inFlightTokenAnalyticsKey = '';
-      }
-    })
-    .catch(() => {});
-  return run;
-}
+// Section 4.5 retired in v6.2.0: full SQLite Token Analytics now runs in native zero-CDP Sidecar plugin.
 
 // ============================================================================
 // 5. CDP 目标发现、WebSocket 会话挂载与热更新推送
@@ -7416,6 +6070,9 @@ function attachTarget(target, endpoint) {
         if (entry && entry.ws === ws) {
           entry.hostConfirmed = true;
         }
+        if (target.type !== 'iframe') {
+          markChannelRelaunchCdpConfirmed(endpoint.channel);
+        }
         if (target.type === 'iframe') {
           const gate = shouldLogIframeTargetLifecycle(cachedPatchVersion);
           if (gate.log) {
@@ -7449,7 +6106,6 @@ function attachTarget(target, endpoint) {
             await send('Runtime.addBinding', { name: '__agSetLightPreset' });
             await send('Runtime.addBinding', { name: '__agSetUiLang' });
             await send('Runtime.addBinding', { name: '__agSyncHostThemeMode' });
-            await send('Runtime.addBinding', { name: '__agRequestTokenAnalytics' });
             await send('Runtime.addBinding', { name: '__agOpenInBrowser' });
             await send('Runtime.addBinding', { name: '__agOpenInEditor' });
             await send('Runtime.addBinding', { name: '__agUpdateAction' });
@@ -7719,54 +6375,6 @@ function attachTarget(target, endpoint) {
             }
             return;
           }
-          if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agRequestTokenAnalytics') {
-            if (
-              !hostConfirmed ||
-              target.type !== 'page' ||
-              !activeConfig.enabled ||
-              !activeConfig.modules.tokenAnalytics ||
-              !DatabaseSync
-            ) {
-              return;
-            }
-            let req = {};
-            try {
-              req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
-            } catch {}
-            const reqId = String(req?.reqId || '');
-            const maxDays = Number(req?.maxDays) > 0 ? Number(req.maxDays) : 365;
-            const force = req?.force === 'hard' ? 'hard' : Boolean(req?.force);
-            const silent = Boolean(req?.silent);
-            void (async () => {
-              let payloadJson = '';
-              try {
-                const data = await runTokenAnalyticsQuery(endpoint, { maxDays, force, silent });
-                if (tokenAnalyticsLastJsonCache.dataRef === data && tokenAnalyticsLastJsonCache.jsonStr) {
-                  payloadJson = tokenAnalyticsLastJsonCache.jsonStr;
-                } else {
-                  payloadJson = JSON.stringify({ ok: true, data });
-                  tokenAnalyticsLastJsonCache = { dataRef: data, jsonStr: payloadJson };
-                }
-              } catch (err) {
-                payloadJson = JSON.stringify({
-                  ok: false,
-                  error: err?.message || String(err || 'token analytics failed')
-                });
-              }
-              if (ws.readyState === WebSocket.OPEN) {
-                const safeJsonLiteral = JSON.stringify(payloadJson)
-                  .replace(/\u2028/g, '\\u2028')
-                  .replace(/\u2029/g, '\\u2029');
-                try {
-                  await send('Runtime.evaluate', {
-                    expression: `if (typeof window.__ag_on_token_analytics === 'function') { window.__ag_on_token_analytics(${JSON.stringify(reqId)}, JSON.parse(${safeJsonLiteral})); }`,
-                    returnByValue: false
-                  });
-                } catch {}
-              }
-            })();
-            return;
-          }
           if (
             msg.method === 'Runtime.bindingCalled' &&
             (msg.params?.name === '__agOpenInBrowser' || msg.params?.name === '__agOpenInEditor')
@@ -7781,7 +6389,7 @@ function attachTarget(target, endpoint) {
               return;
             }
             const now = Date.now();
-            if (now - lastOpenExternalActionAt < 500) {
+            if (now - lastOpenExternalActionAt < 350) {
               return;
             }
             lastOpenExternalActionAt = now;
@@ -7987,10 +6595,129 @@ let syncTickCount = 0;
 
 const fallbackBackoffUntil = new Map();
 const CDP_RELAUNCH_GUARD_FILE = path.join(os.tmpdir(), 'ag-cdp-relaunch-guard.json');
+const CDP_RELAUNCH_UNCONFIRMED_COOLDOWN_MS = 60000;
+const CDP_RELAUNCH_CONFIRMED_COOLDOWN_MS = 8000;
+const CDP_RELAUNCH_POST_CONFIRM_SETTLE_MS = 3000;
+const CDP_RELAUNCH_BURST_WINDOW_MS = 300000;
+const CDP_RELAUNCH_MAX_PER_BURST_WINDOW = 3;
 const ignoredUnflaggedHostPids = new Set();
 const exemptedHostPidByChannel = new Map();
+const deferredGuardLoggedPids = new Set();
+const confirmedGuardRelaunchAtByChannel = new Map();
 const NON_HOST_CMD_RE = /--type=|--crashpad|--utility-sub-type=|--import=|sidecar_sdk|--ms-enable-electron-run-as-node/i;
 let isCdpRelaunching = false;
+
+function normalizeChannelGuardState(guard, channel) {
+  const byCh = guard && typeof guard.byChannel === 'object' && !Array.isArray(guard.byChannel) ? guard.byChannel : {};
+  const entry = byCh[channel] && typeof byCh[channel] === 'object' ? byCh[channel] : {};
+  const topChannel = String(guard?.lastChannel || '').trim().toLowerCase();
+  const topApplies = !topChannel || topChannel === 'auto' || topChannel === 'both' || topChannel === channel;
+  const topLastAt = topApplies ? Number(guard?.lastRelaunchAtMs) || 0 : 0;
+  const entryLastAt = Number(entry.lastRelaunchAtMs) || 0;
+  const lastRelaunchAtMs = Math.max(entryLastAt, topLastAt);
+  const cdpConfirmedAtMs = Number(entry.cdpConfirmedAtMs) || 0;
+  const recentRelaunchTimestamps = Array.isArray(entry.recentRelaunchTimestamps)
+    ? entry.recentRelaunchTimestamps.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0)
+    : [];
+  return {
+    lastRelaunchAtMs,
+    cdpConfirmedAtMs,
+    recentRelaunchTimestamps
+  };
+}
+
+function markChannelRelaunchCdpConfirmed(channel) {
+  if (!channel || RUN_ONCE) return;
+  const guard = readJsonSafe(CDP_RELAUNCH_GUARD_FILE, null);
+  if (!guard || typeof guard !== 'object') return;
+  const chState = normalizeChannelGuardState(guard, channel);
+  if (!chState.lastRelaunchAtMs || chState.cdpConfirmedAtMs > chState.lastRelaunchAtMs) {
+    confirmedGuardRelaunchAtByChannel.set(channel, chState.lastRelaunchAtMs);
+    return;
+  }
+  if (confirmedGuardRelaunchAtByChannel.get(channel) === chState.lastRelaunchAtMs) {
+    return;
+  }
+  const nowMs = Date.now();
+  const confirmedAtMs = Math.max(nowMs, chState.lastRelaunchAtMs + 1);
+  const byChannel =
+    guard.byChannel && typeof guard.byChannel === 'object' && !Array.isArray(guard.byChannel)
+      ? { ...guard.byChannel }
+      : {};
+  const prevEntry = byChannel[channel] && typeof byChannel[channel] === 'object' ? byChannel[channel] : {};
+  byChannel[channel] = {
+    ...prevEntry,
+    lastRelaunchAtMs: chState.lastRelaunchAtMs,
+    cdpConfirmedAtMs: confirmedAtMs,
+    recentRelaunchTimestamps: chState.recentRelaunchTimestamps.filter(
+      (ts) => ts <= nowMs + 5000 && nowMs - ts < CDP_RELAUNCH_BURST_WINDOW_MS
+    )
+  };
+  try {
+    writePrivateFileSync(CDP_RELAUNCH_GUARD_FILE, `${JSON.stringify({ ...guard, byChannel }, null, 2)}\n`, 'utf8', 0o600);
+    confirmedGuardRelaunchAtByChannel.set(channel, chState.lastRelaunchAtMs);
+  } catch {}
+}
+
+function evaluateCdpRelaunchGuard(guard, channel, pid, nowMs, remainingWindowMs) {
+  const handledPids = Array.isArray(guard?.handledPids)
+    ? guard.handledPids.map((n) => Number(n)).filter(Boolean)
+    : [];
+  if (handledPids.includes(pid)) {
+    return {
+      action: 'exempt',
+      reason: 'handled-pid',
+      remainingCooldownMs: 0,
+      detail: `handledPids contains PID ${pid}`
+    };
+  }
+
+  const chState = normalizeChannelGuardState(guard, channel);
+  const recentBurst = chState.recentRelaunchTimestamps.filter(
+    (ts) => ts <= nowMs + 5000 && nowMs - ts < CDP_RELAUNCH_BURST_WINDOW_MS
+  );
+  if (recentBurst.length >= CDP_RELAUNCH_MAX_PER_BURST_WINDOW) {
+    return {
+      action: 'exempt',
+      reason: 'burst-limit',
+      remainingCooldownMs: CDP_RELAUNCH_BURST_WINDOW_MS,
+      detail: `recentRelaunchesIn5m=${recentBurst.length}/${CDP_RELAUNCH_MAX_PER_BURST_WINDOW}`
+    };
+  }
+
+  if (chState.lastRelaunchAtMs > 0) {
+    const deltaMs = nowMs - chState.lastRelaunchAtMs;
+    const confirmedAfterLast = chState.cdpConfirmedAtMs > chState.lastRelaunchAtMs;
+    let remainingCooldownMs = 0;
+    if (confirmedAfterLast) {
+      const remSinceRelaunch = CDP_RELAUNCH_CONFIRMED_COOLDOWN_MS - deltaMs;
+      const remSinceConfirm = CDP_RELAUNCH_POST_CONFIRM_SETTLE_MS - (nowMs - chState.cdpConfirmedAtMs);
+      remainingCooldownMs = Math.max(remSinceRelaunch, remSinceConfirm);
+    } else {
+      remainingCooldownMs = CDP_RELAUNCH_UNCONFIRMED_COOLDOWN_MS - deltaMs;
+    }
+
+    if (remainingCooldownMs > 0) {
+      // 冷却即将到期且当前冷启动窗口仍充裕时暂缓本拍（不永久豁免 PID），待下一拍冷却结束即自动接力
+      if (Number.isFinite(remainingWindowMs) && remainingCooldownMs + 500 < remainingWindowMs) {
+        return {
+          action: 'defer',
+          reason: confirmedAfterLast ? 'confirmed-cooldown-defer' : 'unconfirmed-cooldown-defer',
+          remainingCooldownMs,
+          detail: `lastRelaunchDeltaMs=${deltaMs}, confirmed=${confirmedAfterLast}, remainingCooldownMs=${remainingCooldownMs}`
+        };
+      }
+      return {
+        action: 'exempt',
+        reason: confirmedAfterLast ? 'confirmed-cooldown' : 'unconfirmed-cooldown',
+        remainingCooldownMs,
+        detail: `lastRelaunchDeltaMs=${deltaMs}, confirmed=${confirmedAfterLast}, remainingCooldownMs=${remainingCooldownMs}`
+      };
+    }
+  }
+
+  return { action: 'allow', reason: 'ok', remainingCooldownMs: 0, detail: '' };
+}
 
 function parsePosixEtimeSeconds(raw) {
   const s = String(raw || '').trim();
@@ -8030,6 +6757,13 @@ function pruneIgnoredHostPids() {
   for (const [ch, pid] of Array.from(exemptedHostPidByChannel.entries())) {
     if (!isPidAlive(pid)) {
       exemptedHostPidByChannel.delete(ch);
+    }
+  }
+  if (deferredGuardLoggedPids.size > 0) {
+    for (const pid of Array.from(deferredGuardLoggedPids)) {
+      if (!isPidAlive(pid)) {
+        deferredGuardLoggedPids.delete(pid);
+      }
     }
   }
 }
@@ -8514,25 +7248,58 @@ function maybeAutoRelaunchColdStartWithoutCdp(reachableChannels = null) {
 
     const guard = readJsonSafe(CDP_RELAUNCH_GUARD_FILE, {});
     const handledPids = Array.isArray(guard.handledPids) ? guard.handledPids.map((n) => Number(n)).filter(Boolean) : [];
-    const lastAt = Number(guard.lastRelaunchAtMs) || 0;
-    if (handledPids.includes(proc.pid) || Date.now() - lastAt < 60000) {
+    const nowMs = Date.now();
+    const remainingWindowMs = Math.max(0, (maxWindowSec - proc.elapsedSec) * 1000);
+    const guardEval = evaluateCdpRelaunchGuard(guard, proc.channel, proc.pid, nowMs, remainingWindowMs);
+    if (guardEval.action === 'defer') {
+      if (!deferredGuardLoggedPids.has(proc.pid)) {
+        deferredGuardLoggedPids.add(proc.pid);
+        logDaemonEvent(
+          `Deferring cold-start auto-relaunch for Antigravity (${proc.channel}, PID ${proc.pid}): ${guardEval.reason} (${guardEval.detail}).`
+        );
+      }
+      continue;
+    }
+    if (guardEval.action === 'exempt') {
       ignoredUnflaggedHostPids.add(proc.pid);
       exemptedHostPidByChannel.set(proc.channel, proc.pid);
-      logDaemonEvent(
-        `Skipped cold-start auto-relaunch for PID ${proc.pid}: guard cooldown active (lastRelaunchDeltaMs=${Date.now() - lastAt}).`
-      );
+      deferredGuardLoggedPids.delete(proc.pid);
+      const msg = `[Daemon] Skipped cold-start auto-relaunch for Antigravity (${proc.channel}, PID ${proc.pid}): guard ${guardEval.reason} (${guardEval.detail}). Run \`node ${path.join(ROOT_DIR, 'install.mjs')} relaunch\` when idle.`;
+      console.log(msg);
+      logDaemonEvent(msg);
       continue;
     }
 
     isCdpRelaunching = true;
     try {
       ignoredUnflaggedHostPids.add(proc.pid);
+      deferredGuardLoggedPids.delete(proc.pid);
+      confirmedGuardRelaunchAtByChannel.delete(proc.channel);
+      const relaunchNowMs = Date.now();
+      const reason = proc.hasUpdatedFlag ? 'cold-start-post-update' : 'cold-start-unflagged';
+      const prevByChannel =
+        guard && typeof guard.byChannel === 'object' && !Array.isArray(guard.byChannel) ? { ...guard.byChannel } : {};
+      const prevChState = normalizeChannelGuardState(guard, proc.channel);
+      const nextRecent = [
+        ...prevChState.recentRelaunchTimestamps.filter(
+          (ts) => ts <= relaunchNowMs + 5000 && relaunchNowMs - ts < CDP_RELAUNCH_BURST_WINDOW_MS
+        ),
+        relaunchNowMs
+      ];
+      prevByChannel[proc.channel] = {
+        lastRelaunchAtMs: relaunchNowMs,
+        lastOldPid: proc.pid,
+        cdpConfirmedAtMs: 0,
+        reason,
+        recentRelaunchTimestamps: nextRecent
+      };
       const nextGuard = {
-        lastRelaunchAtMs: Date.now(),
+        lastRelaunchAtMs: relaunchNowMs,
         lastChannel: proc.channel,
         lastOldPid: proc.pid,
-        reason: proc.hasUpdatedFlag ? 'cold-start-post-update' : 'cold-start-unflagged',
-        handledPids: Array.from(new Set([...handledPids.slice(-15), proc.pid]))
+        reason,
+        handledPids: Array.from(new Set([...handledPids.slice(-15), proc.pid])),
+        byChannel: prevByChannel
       };
       try {
         writePrivateFileSync(CDP_RELAUNCH_GUARD_FILE, `${JSON.stringify(nextGuard, null, 2)}\n`, 'utf8', 0o600);
@@ -8621,17 +7388,6 @@ async function sync() {
   try {
     if (syncTickCount % 24 === 1) {
       trimDaemonLogsIfNeeded();
-      if (
-        !inFlightTokenAnalyticsPromise &&
-        !tokenAnalyticsPersistTimer &&
-        (tokenAnalyticsDbCache.size > 0 || tokenAnalyticsSummariesCache.size > 0) &&
-        Date.now() - lastTokenAnalyticsAccessMs > 600000
-      ) {
-        tokenAnalyticsDbCache.clear();
-        tokenAnalyticsSummariesCache.clear();
-        tokenAnalyticsDiskLoaded = false;
-        tokenAnalyticsLastJsonCache = { dataRef: null, jsonStr: '' };
-      }
     }
     if (cachedExternalEditors.probedAt === 0 || cachedExternalEditors.platform !== process.platform) {
       await refreshInstalledExternalEditorsAsync();
