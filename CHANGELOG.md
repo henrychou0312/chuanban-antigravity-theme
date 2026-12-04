@@ -4,6 +4,35 @@
 
 ---
 
+## [v6.3.3-macos-hardened] - 2026-12-04
+
+> **适用平台**：仅限 **macOS（`darwin`）**（Antigravity **`2.38.0+`** / `2.37.0+` / `2.36.0+` / `2.35.x` / `2.34.0+` 及 macOS Insiders `1.0.20261101+`，`minInsidersBuild: "20261101000000"`）  
+> **变更定位**：同步上游 [`Anarcadia/chuanban-antigravity-theme-patch`](https://github.com/Anarcadia/chuanban-antigravity-theme-patch) **`v6.2.2` ~ `v6.3.3`**（`e5dadbc` ~ `fe9292d`，27 个提交）全部 macOS 适用与跨平台更新（完整保留 macOS-only 精简架构、零 `custom.js` 与运行时安全加固；依据「坚决不加入任何调用私有配额接口、自动发送消息/操控对话流」核心安全红线，**主动排除上游 `v6.3.2` 通过 React Fiber 调用 `cloudCodeService.retrieveUserQuotaSummary` 私有 RPC 的左下角侧栏配额卡片 `08b-sidebar-quota.js` 与 Amark 对话流桥接**，并直接忽略全部 Windows / Linux 专属代码）
+
+### Added & Fixed（Antigravity `2.38.0` 全链路适配 + 底栏融合胶囊与官方配额弹窗桥接 + `2,410` 条零冲突词典）
+- **全面适配 Antigravity `2.38.0` 并修复飘雪遮挡、PDF 侧栏卡顿、后台流光晃动与右键复制换行（`src/styles/` / `src/runtime/` / `src/i18n/base-zh-CN.json`，同步上游 `v6.3.0` / `v6.3.3` / #61 / #64 / #65 / #69）**：
+  - **修复 `2.38.0` 冬季飘雪彩蛋层遮挡输入框（#64）**：为 5 条输入框顶栏托盘与顶部控件选择器追加 `:not(:where([data-testid^="holiday-"], .pointer-events-none.absolute.inset-0))`，避免 `holiday-snow-overlay` 被误涂实色盖住输入框或削平圆角；
+  - **根治侧栏 PDF（`.pdf-sdk-root`）打开卡顿（#61）**：移除 `body` 根级 `:not(:has([data-plugin-theme-wallpaper="chat"]))` 改为由 `01-theme-bridge.js` 同步普通属性 `body[data-ag-has-chat-wallpaper="1"]`（辅以零开销 `@keyframes ag-chat-wp-probe` 哨兵与 `yield` 模式路由卸载同步），消除全文档 `:has()` 失效风暴并将 `.pdf-sdk-root` 纳入免翻隔离；
+  - **修复切后台三层流光标题晃动与右键复制代码多余换行空格（#65 / #69）**：在 `data-ag-window-hidden="1"` 隐藏态暂停规则中同步补齐 `.shimmer-text-mask` 与 `2.38.0` 新增中间层 `.shimmer-text-track`；右键复制选中文本优先走原生 `document.execCommand('copy')`（失败再回退 `copyText`）；修复模型选择器思考强度汉化呼吸间距；
+  - **补齐 `2.38.0` 汉化与防误译白名单（总词典 `2,410` 条，`+18` 条）**：新增 `[data-testid="context-usage-panel"]` 与 `[data-testid="banked-resets-*"]` 作用域精准汉化（修正 `Conversation` 误译为 `对话上下文`、`Free` → `剩余可用`、`% used` → `% 已用`），补齐 `Seasonal touches` / `Banked Resets` / `Hide name and email` / 自动化 `Runs in` 等 18 条词条，并将 7 个 `2.38.0` 用户路径/URI/命令 `data-testid` 纳入免翻隔离。
+- **输入框底栏融合胶囊、无干扰绿阶数字与原生官方配额弹窗桥接（`core/daemon.mjs` / `install.mjs` / `src/runtime/06-metrics-pill.js` / `src/styles/04-metrics-and-ctxmenu.css`，同步上游 `v6.3.0` ~ `v6.3.3`）**：
+  - **单一融合胶囊 + 上下文三段拆解条 + 点击唤起原生官方配额弹窗**：底栏胶囊精简为 `{tok/s} · {已用}/{上限} [○]`（自动省略重复 `k` 单位，右侧圆环紧邻发送区，`step_type = 23` 压缩后附 `已压 / Cmp` 徽标），数字采用浅绿→中绿→深绿无干扰渐进色阶；悬停弹出**上下文窗口三段拆解条**（`指令与工具` / `对话上下文` / `剩余可用`）与缓存/速度/耗时卡片；左键点击胶囊则将零占位官方 `[data-testid="context-usage-indicator"]` 锚点对齐至胶囊中心并透传唤起 Antigravity 原生配额弹窗（按输入框粒度 `data-ag-pill-visible="1"` 接管，Remote SSH 与空白新对话自动退让保留原生底栏）；
+  - **默认安全开启宿主官方上下文与配额指示器（`ensureHostContextUsageIndicatorDefault`）**：`install` 时仅当 `~/.gemini/config/config.json` 未设置 `userSettings.contextUsageIndicatorEnabled` 时原子开启 `true`（解析软链不破坏 dotfiles、保留原文件权限、以 `0600` 写入 `.cache/host-config-changes.json` 留痕；若用户已手动关闭 `false` 则严格尊重绝不覆写，`uninstall` 时精准回滚由补丁开启的默认值，`doctor` 新增 `contextUsageIndicator` 体检段，支持 `modules.autoEnableContextUsageIndicator: false` 关闭）。
+- **升级「Token 统计」原生 Sidecar（多彩图标、多端统计、多日并集筛选、Gemini 4 官方费率、按需官方 CLI 配额与独立浏览器模式 · `plugins/chuanban-token-analytics/` / `install.mjs`，同步上游 `v6.2.2` ~ `v6.3.3` / #59 / #62 / #67）**：
+  - **多彩图标、`step_type = 23` 压缩计价、CLI 容器与属主独占持久化索引**：新增 `assets/logo.svg` 多彩看板图标；新增 `All / App / Stable / Insiders / CLI` 多端数据源切换与 `step_type = 23` 自动压缩计价；新增持久化磁盘索引并安全加固至 `~/.gemini/antigravity/theme-patch/.cache/sidecar-token-analytics-index.json`（强制 `0700`/`0600` 属主独占权限，拒绝公共 `/tmp`）；
+  - **免修饰键多日期并集联动筛选（#62）与 2026-12-01 Gemini 4 官方 API 费率（#67）**：26 周热力图与近 14 天柱图支持直接点选/反选多个日期做并集交叉筛选（顶栏自动折叠连续区间并支持一键清除）；内置费率更新为 2026-12-01 官方公开标准单价（`Gemini 4 Carbon / Argon` `\$4.00 / \$0.20 / \$20.00`、`Gemini 4 Neon` `\$3.00 / \$0.15 / \$15.00`、`Gemini 4 Hydrogen` `\$1.50 / \$0.075 / \$7.50`）并将价签明确为「API 参考价 / API Estimate」；
+  - **按需官方公开 CLI 实时配额（`quota_cli.mjs`）与独立浏览器模式（`node install.mjs token-analytics`）**：默认 100% 离线零请求、零后台轮询；仅在用户主动点击顶栏「实时配额」时经 macOS 无 Shell `execFile` 执行官方公开命令 `agy usage --json`（`60s` 缓存 + `15s` 防抖 + Loopback Host/Origin CSRF 校验）展示双池余量；新增 `node install.mjs token-analytics [--port <port>] [--no-open]` 与 `main.mjs --standalone --open`（`/usr/bin/open`）独立浏览器一键直开看板。
+- **macOS M1 + M2 自动接管状态机重构 & Insiders 时间戳构建号分通道更新校验（`core/daemon.mjs` / `install.mjs` / `src/runtime/05-settings-switcher.js` / `src/runtime/08-context-menu.js`，同步上游 `v6.2.2` / `v6.3.0` / #60）**：
+  - **终端 `install` 空闲自动接管与三态进程树守卫**：新增 macOS `detectAntigravityHostSessionContext()` 与 `executeClientRelaunchCore()`：外部终端执行 `install` 且客户端空闲缺 CDP 参数时自动接管重启（`--no-service` 与 `--no-auto-relaunch` 下不自动重启），内建底部终端异步派发 `1.2s` 独立接力，AI Agent 会话内自动暂缓绝不中断对话；
+  - **消除 `.db-wal` 冷启动永久拉黑与自适应接管时间窗**：新增 `hasSustainedConversationWalActivity()` 跨拍增量追踪（豁免冷启动前 `4.5s` 单次恢复触碰，流式活跃期仅 `defer` 绝不永久拉黑 PID）与 `computeColdStartTakeoverWindowSec()`（常规 `35s` / 守护复活 `65s` / 更新重启 `90s` / 开机早期 `120s`）；熔断改为「5 分钟内连续未确认失败 `3` 次」才触发（正常高频重启零误伤），双通道独立 M2 接力并自动清理从 `v6.2.0` 升级残留的 `__/` 旧路由侧栏标签；
+  - **Antigravity Insiders 构建号独立下限校验（#60）**：`core/manifest.json` 与 `latest.json` 显式声明 `minInsidersBuild: "20261101000000"`，区分正式版 semver（`2.34.0+`）与 macOS Insiders 时间戳构建号（`1.0.YYYYMMDDHHMMSS`）独立校验；`install.mjs upgrade` 新增 `--channel auto|stable|insiders` 参数并在设置页精准展示阻塞通道的最低版本/构建要求。
+
+### Security & Ignored（严守安全红线：排除私有配额 RPC 模块与非 macOS 专属项）
+- **主动排除上游 `v6.3.2` 左下角内置侧栏配额卡片（`08b-sidebar-quota.js` / `05-sidebar-quota.css` / `modules.quotaBar`）**：经逐行源码审计，该模块在渲染进程遍历 React Fiber 树（`__reactContainer$` / `__reactFiber$`）提取内部 `services.cloudCodeService`、`services.authService` 与 `userStatus`（含邮箱与订阅等级），并直接调用内部私有 RPC `services.cloudCodeService.retrieveUserQuotaSummary(Boolean(force))`，直接违反本仓库「**坚决不加入任何调用私有配额接口**」安全红线。本仓予以完整排除；用户可继续通过**底栏融合胶囊点击唤起 Antigravity 原生官方配额弹窗**，或在「Token 统计」看板中**手动点击调用官方公开 `agy usage --json` CLI** 安全查看实时额度。
+- **持续排除 Amark 与全部 Windows / Linux 专属项并保持运行时安全基线**：继续零妥协排除上游 Amark 对话流自动发送桥接、零 `user/custom.js` / `new Function` / `window.__AG_PATCH_CTX__`、零外部 Python 脚本、Fail-Closed `core/manifest.json` SHA-256 强校验（`version: "6.3.3"`, `platform: "darwin"`, `minInsidersBuild: "20261101000000"`）、本仓 GitHub Releases 隔离热升级、`0700`/`0600` 属主独占权限收敛与 `--no-service` 无常驻模式；直接忽略上游 `v6.2.2` ~ `v6.3.3` 中全部 Windows / Linux 专属变更（含 Win32 注册表右键/协议修补 `#63`、Windows `PT1M` 计划任务、Win32 CP936/GBK Sidecar 日志诊断 `#68`、PowerShell/WSL/`cmd.exe`/`taskkill`/`windowsHide` 等）。
+
+---
+
 ## [v6.2.1-macos-hardened] - 2026-12-02
 
 > **适用平台**：仅限 **macOS（`darwin`）**（Antigravity `2.37.0+` / `2.36.0+` / `2.35.x` / `2.34.0+`，向下完全兼容 `2.33.x` / `2.32.x` / `2.31.x` / `2.30.0`）  

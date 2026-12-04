@@ -14,7 +14,7 @@
  */
 
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -28,10 +28,22 @@ function sha256File(p) {
   return crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
 }
 
-// 1. Verify core/manifest.json v6.2.x integrity
+function collectConversations(payload) {
+  const rows = [];
+  const push = (rec) => {
+    if (!rec) return;
+    rows.push(rec);
+    for (const sub of rec.subagents || []) push(sub);
+  };
+  for (const row of payload.topConversations || []) push(row);
+  push(payload.currentConversation);
+  return rows;
+}
+
+// 1. Verify core/manifest.json v6.x integrity
 {
   const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "core", "manifest.json"), "utf8"));
-  assert.match(manifest.version, /^6\.2\.\d+$/);
+  assert.match(manifest.version, /^6\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
   assert.equal(manifest.platform, "darwin", "manifest.platform must be darwin");
   assert.deepEqual(manifest.bundledPlugins, ["chuanban-antigravity-themes", "chuanban-token-analytics"]);
   for (const [name, meta] of Object.entries(manifest.files)) {
@@ -88,6 +100,42 @@ function sha256File(p) {
     assert.equal(healthRes.status, 200);
     const health = await healthRes.json();
     assert.equal(health.ok, true);
+    const cliContainer = (health.containers || []).find((c) => c.id === "cli");
+    if (fs.existsSync(path.join(os.homedir(), ".gemini", "antigravity-cli"))) {
+      assert.ok(cliContainer, "CLI container not discovered");
+    }
+    if (cliContainer && cliContainer.dbCount > 0) {
+      const cliRes = await fetch(`${base}/api/analytics?scope=cli&range=all`);
+      assert.equal(cliRes.status, 200);
+      const cliAna = await cliRes.json();
+      assert.equal(cliAna.ok, true, "CLI analytics failed");
+      assert.ok(
+        cliAna.scannedDbs > 0 && cliAna.scannedDbs <= cliContainer.dbCount,
+        "scope=cli must scan only CLI DBs"
+      );
+      for (const conv of collectConversations(cliAna)) {
+        assert.equal(conv.container, "cli", `scope=cli returned non-CLI conversation: ${conv.id} (${conv.container})`);
+      }
+    }
+
+    const appContainers = (health.containers || []).filter((c) => c.id === "stable" || c.id === "insiders");
+    const appDbCount = appContainers.reduce((n, c) => n + (c.dbCount || 0), 0);
+    if (appDbCount > 0) {
+      const appRes = await fetch(`${base}/api/analytics?scope=app&range=all`);
+      assert.equal(appRes.status, 200);
+      const appAna = await appRes.json();
+      assert.equal(appAna.ok, true, "App analytics failed");
+      assert.ok(
+        appAna.scannedDbs > 0 && appAna.scannedDbs <= appDbCount,
+        "scope=app must scan only Stable/Insiders DBs"
+      );
+      for (const conv of collectConversations(appAna)) {
+        assert.ok(
+          conv.container === "stable" || conv.container === "insiders",
+          `scope=app returned non-App conversation: ${conv.id} (${conv.container})`
+        );
+      }
+    }
 
     const anaRes = await fetch(`${base}/api/analytics?scope=stable&days=7`);
     assert.equal(anaRes.status, 200);
@@ -148,8 +196,83 @@ function sha256File(p) {
       fs.rmSync(tmpCfgDir, { recursive: true, force: true });
     }
 
+    // Verify step_type=23 compaction billing & persistent disk cache hydration in isolated child process
+    const tmpCompDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ta-comp23-test-"));
+    try {
+      const fakeHome = path.join(tmpCompDir, "home");
+      const convDir = path.join(fakeHome, ".gemini", "antigravity", "conversations");
+      const diskCacheFile = path.join(tmpCompDir, "sidecar-ta-index.json");
+      fs.mkdirSync(convDir, { recursive: true });
+      const { DatabaseSync } = await import("node:sqlite");
+      const dbFile = path.join(convDir, "comp2300-0000-4000-8000-000000000023.db");
+      const db = new DatabaseSync(dbFile);
+      db.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);");
+      db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB, step_payload BLOB);");
+      const reqBytes = Buffer.from("bot-comp-test-23", "utf8");
+      const usagePayload = Buffer.concat([
+        Buffer.from([0x08, 0x9d, 0x0b, 0x10, 0xd0, 0x86, 0x03, 0x18, 0xa0, 0x1f, 0x28, 0xa0, 0x8d, 0x06, 0x30, 0x18, 0x3a, reqBytes.length]),
+        reqBytes,
+      ]);
+      const metaBlob = Buffer.concat([
+        Buffer.from([0x0a, 0x06, 0x08, 0x80, 0x94, 0xb2, 0xd8, 0x06, 0x4a, usagePayload.length]),
+        usagePayload,
+      ]);
+      db.prepare("INSERT INTO steps (idx, step_type, metadata, step_payload) VALUES (?, ?, ?, NULL)").run(10, 23, metaBlob);
+      db.close();
+
+      const readerUrl = pathToFileURL(
+        path.join(REPO_ROOT, "plugins", "chuanban-token-analytics", "sidecars", "token_analytics", "sqlite_reader.mjs")
+      ).href;
+      const runIsolated = (forceFlag) =>
+        JSON.parse(
+          execFileSync(
+            process.execPath,
+            [
+              "--input-type=module",
+              "-e",
+              `import { computeAnalytics } from ${JSON.stringify(readerUrl)};
+               console.log(JSON.stringify(computeAnalytics({ scope: "all", range: "all", force: ${forceFlag} })));`,
+            ],
+            {
+              env: { ...process.env, HOME: fakeHome, AG_TA_DISK_CACHE_PATH: diskCacheFile },
+              encoding: "utf8",
+            }
+          ).trim()
+        );
+
+      const firstRun = runIsolated(false);
+      assert.equal(firstRun.ok, true);
+      assert.equal(firstRun.cacheHits, 0);
+      assert.equal(firstRun.kpi.calls, 1, "step_type=23 compaction call must be counted even when gen_metadata is empty");
+      assert.equal(firstRun.kpi.inputTokens, 50000);
+      assert.equal(firstRun.kpi.cacheReadTokens, 100000);
+      assert.equal(firstRun.kpi.outputTokens, 4000);
+      assert.equal(firstRun.models[0]?.model, "Gemini 4 Carbon (Medium)");
+      assert.equal(firstRun.scenarios[0]?.scenario, "memory");
+      assert.ok(fs.existsSync(diskCacheFile), "Persistent disk cache file must be written");
+      assert.equal(fs.statSync(diskCacheFile).mode & 0o077, 0, "Persistent disk cache file must be 0600 private");
+
+      const secondRun = runIsolated(false);
+      assert.equal(secondRun.cacheHits, 1, "Cold child process must hydrate from persistent disk cache");
+      assert.equal(secondRun.kpi.totalTokens, 154000);
+    } finally {
+      fs.rmSync(tmpCompDir, { recursive: true, force: true });
+    }
+
+    // Verify multi-date query parameter route (`/api/analytics?dates=...`) & full multi-date test suite
+    const multiDateRes = await fetch(`${base}/api/analytics?scope=stable&dates=2026-12-01,2026-12-03`);
+    assert.equal(multiDateRes.status, 200);
+    const multiDateAna = await multiDateRes.json();
+    assert.equal(multiDateAna.ok, true);
+    assert.deepEqual(multiDateAna.filters.dates, ["2026-12-01", "2026-12-03"]);
+    assert.equal(multiDateAna.kpi.windowDays, 2);
+
+    execFileSync(process.execPath, [path.join(__dirname, "verify-token-analytics-multidate.mjs")], {
+      stdio: "inherit",
+    });
+
     console.log(
-      `✓ Test 2 passed: Sidecar HTTP routes OK (7d: ${ana.kpi.calls} calls / ${ana.kpi.conversations} convs in ${ana.elapsedMs ?? "?"} ms; today + force=1 + custom tokenPricing + F-W620-RC3-1 i18n sync verified).`
+      `✓ Test 2 passed: Sidecar HTTP routes OK (7d: ${ana.kpi.calls} calls / ${ana.kpi.conversations} convs in ${ana.elapsedMs ?? "?"} ms; today + force=1 + multi-date union + custom tokenPricing + F-W620-RC3-1 i18n sync verified).`
     );
   } finally {
     try { child.kill("SIGTERM"); } catch {}
