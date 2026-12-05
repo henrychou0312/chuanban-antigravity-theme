@@ -232,7 +232,7 @@ function resolveActiveChannelEndpoints(channelMode = 'auto', userCfg = {}) {
 // ============================================================================
 // 2. 动态构建注入载荷（支持 core/ + user/ 实时合并与热更新签名）
 // ============================================================================
-const BASE_VERSION = '20261202-v6.2.1';
+const BASE_VERSION = '20261204-v6.3.3';
 let cachedBundleSig = '';
 let cachedInjectScript = '';
 let cachedIframeInjectScript = '';
@@ -283,13 +283,14 @@ let lastUpgradeTriggerAt = 0;
 let lastUpdateErrorAt = 0;
 let lastUpgradeError = '';
 let updateUpgradeWatchdog = null;
-let cachedHostAppVersion = { version: null, probedAt: 0, promise: null };
+let cachedHostAppVersions = { versions: null, probedAt: 0, promise: null };
 let updateCheckState = {
   loaded: false,
   checkedAt: null,
   source: null,
   latestVersion: null,
   minAntigravityVersion: null,
+  minInsidersBuild: null,
   minNodeVersion: null,
   hostAppVersion: null,
   dismissedVersion: null,
@@ -475,38 +476,123 @@ function isPatchMinVersionSatisfied(currentVer, minVer) {
   return compareUpdateSemverTuples(cur, min) >= 0;
 }
 
-async function resolveHostAppVersionAsync({ force = false } = {}) {
-  const now = Date.now();
-  if (!force && cachedHostAppVersion.probedAt > 0 && now - cachedHostAppVersion.probedAt < UPDATE_HOST_VERSION_TTL_MS) {
-    return cachedHostAppVersion.version;
+const INSIDERS_TIMESTAMP_VER_RE = /^1\.0\.(20\d{12})(?:\.\d+)?(?:[-+].*)?$/;
+const DEFAULT_MIN_INSIDERS_BUILD = '20261101000000';
+
+function normalizeInsidersBuildFloor(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  return /^\d{14}$/.test(s) ? s : null;
+}
+
+function isHostAppVersionCompatible(hostVer, minVer, minInsidersBuild = null, channel = null) {
+  if (!minVer || !hostVer) return true;
+  const raw = String(hostVer).trim();
+  if (!raw) return true;
+  const insidersMatch = raw.match(INSIDERS_TIMESTAMP_VER_RE);
+  if (insidersMatch) {
+    const floor = normalizeInsidersBuildFloor(minInsidersBuild) || DEFAULT_MIN_INSIDERS_BUILD;
+    return insidersMatch[1] >= floor;
   }
-  if (cachedHostAppVersion.promise) return cachedHostAppVersion.promise;
+  // Fail-open for unrecognized non-semver Insiders version schemes instead of comparing against Stable semver floor
+  if (channel === 'insiders' && !/^(?:[2-9]|\d{2,})\.\d+/.test(raw)) {
+    return true;
+  }
+  return isPatchMinVersionSatisfied(raw, minVer);
+}
+
+function evaluateHostAppCompatibility({
+  channel = 'auto',
+  channelVersions = null,
+  activeChannels = [],
+  fallbackVersion = null,
+  minAntigravityVersion = null,
+  minInsidersBuild = null
+} = {}) {
+  const normChannel = channel === 'stable' || channel === 'insiders' ? channel : 'auto';
+  const versions = channelVersions && typeof channelVersions === 'object' ? channelVersions : {};
+  const checkSingle = (ch, ver) => ({
+    channel: ch,
+    version: ver || null,
+    compatible: isHostAppVersionCompatible(ver, minAntigravityVersion, minInsidersBuild, ch)
+  });
+
+  if (normChannel === 'stable' || normChannel === 'insiders') {
+    const explicitVer = versions[normChannel] || null;
+    if (explicitVer) return checkSingle(normChannel, explicitVer);
+    // Only use cached fallback when no fresh per-channel probe exists yet.
+    const hasProbe = Object.prototype.hasOwnProperty.call(versions, normChannel);
+    return checkSingle(normChannel, hasProbe ? null : fallbackVersion);
+  }
+
+  const installed = ['stable', 'insiders'].filter((ch) => Boolean(versions[ch]));
+  if (installed.length === 0) {
+    return checkSingle('auto', fallbackVersion);
+  }
+  const activeSet = new Set(Array.isArray(activeChannels) ? activeChannels : []);
+  const running = installed.filter((ch) => activeSet.has(ch));
+  const targetChannels = running.length > 0 ? running : installed;
+  const checks = targetChannels.map((ch) => checkSingle(ch, versions[ch]));
+  // Shared core/ must be safe for all targeted channels (all running channels, or all installed channels when idle)
+  return checks.find((c) => !c.compatible) || checks[0];
+}
+
+function formatHostIncompatibleError(version, minAntigravityVersion, minInsidersBuild = null) {
+  const raw = String(version || '').trim();
+  if (INSIDERS_TIMESTAMP_VER_RE.test(raw)) {
+    const floor = normalizeInsidersBuildFloor(minInsidersBuild) || DEFAULT_MIN_INSIDERS_BUILD;
+    return `Antigravity Insiders build >= ${floor} required (current: ${raw})`;
+  }
+  return `Antigravity >= ${minAntigravityVersion} required (current: ${raw || 'unknown'})`;
+}
+
+function getAttachedHostChannels() {
+  const channels = new Set();
+  for (const [, entry] of attachedTargets.entries()) {
+    const ch = entry?.endpoint?.channel;
+    if (ch === 'stable' || ch === 'insiders') channels.add(ch);
+  }
+  return [...channels];
+}
+
+async function resolveHostAppVersionsAsync({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && cachedHostAppVersions.probedAt > 0 && now - cachedHostAppVersions.probedAt < UPDATE_HOST_VERSION_TTL_MS) {
+    return cachedHostAppVersions.versions;
+  }
+  if (cachedHostAppVersions.promise) return cachedHostAppVersions.promise;
 
   const p = (async () => {
     const home = os.homedir();
-    let detected = null;
+    const detected = { stable: null, insiders: null };
     try {
-      const candidates = [
-        '/Applications/Antigravity.app/Contents/Info.plist',
-        path.join(home, 'Applications', 'Antigravity.app', 'Contents', 'Info.plist'),
-        '/Applications/Antigravity - Insiders.app/Contents/Info.plist',
-        path.join(home, 'Applications', 'Antigravity - Insiders.app', 'Contents', 'Info.plist')
-      ];
-      for (const plist of candidates) {
-        if (!fs.existsSync(plist)) continue;
-        const xml = fs.readFileSync(plist, 'utf8');
-        const m = xml.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/);
-        if (m && m[1]) {
-          detected = m[1].trim();
-          break;
+      const channelPlists = {
+        stable: [
+          '/Applications/Antigravity.app/Contents/Info.plist',
+          path.join(home, 'Applications', 'Antigravity.app', 'Contents', 'Info.plist')
+        ],
+        insiders: [
+          '/Applications/Antigravity - Insiders.app/Contents/Info.plist',
+          path.join(home, 'Applications', 'Antigravity - Insiders.app', 'Contents', 'Info.plist')
+        ]
+      };
+      for (const [ch, candidates] of Object.entries(channelPlists)) {
+        for (const plist of candidates) {
+          if (!fs.existsSync(plist)) continue;
+          const xml = fs.readFileSync(plist, 'utf8');
+          const m = xml.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/);
+          if (m && m[1]) {
+            detected[ch] = m[1].trim();
+            break;
+          }
         }
       }
     } catch {}
-    cachedHostAppVersion = { version: detected, probedAt: Date.now(), promise: null };
+    cachedHostAppVersions = { versions: detected, probedAt: Date.now(), promise: null };
     return detected;
   })();
 
-  cachedHostAppVersion.promise = p;
+  cachedHostAppVersions.promise = p;
   return p;
 }
 
@@ -528,6 +614,7 @@ function readUpdateCacheFromDisk() {
         typeof parsed.minAntigravityVersion === 'string' && parsed.minAntigravityVersion.trim()
           ? parsed.minAntigravityVersion.trim()
           : null,
+      minInsidersBuild: normalizeInsidersBuildFloor(parsed.minInsidersBuild),
       minNodeVersion:
         typeof parsed.minNodeVersion === 'string' && parsed.minNodeVersion.trim() ? parsed.minNodeVersion.trim() : null,
       hostAppVersion:
@@ -598,7 +685,7 @@ function getInstalledCurrentVersion() {
   }
   const cleaned = String(BASE_VERSION || '').replace(/-(?:en|stable|insiders|disabled)(?:-.*)?$/i, '');
   const m = cleaned.match(/(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/);
-  return m ? m[1] : '6.2.1';
+  return m ? m[1] : '6.3.3';
 }
 
 function formatCliPathArg(filePath) {
@@ -612,13 +699,35 @@ function getPublicUpdateStatus() {
   }
   const currentVersion = getInstalledCurrentVersion();
   const latestVersion = updateCheckState.latestVersion || null;
-  const hostAppVersion = cachedHostAppVersion.version || updateCheckState.hostAppVersion || null;
   const minAntigravityVersion = updateCheckState.minAntigravityVersion || null;
+  const minInsidersBuild = updateCheckState.minInsidersBuild || null;
   const minNodeVersion = updateCheckState.minNodeVersion || null;
+  const hostEval = evaluateHostAppCompatibility({
+    channel: activeConfig?.channel || CLI_CHANNEL || 'auto',
+    channelVersions: cachedHostAppVersions.versions,
+    activeChannels: getAttachedHostChannels(),
+    fallbackVersion: updateCheckState.hostAppVersion || null,
+    minAntigravityVersion,
+    minInsidersBuild
+  });
+  const hostAppVersion = hostEval.version;
   const semverNewer = Boolean(latestVersion && isPatchUpdateNewer(currentVersion, latestVersion));
-  const hostCompatible = isPatchMinVersionSatisfied(hostAppVersion, minAntigravityVersion);
+  const hostCompatible = hostEval.compatible;
   const nodeCompatible = isPatchMinVersionSatisfied(process.versions.node, minNodeVersion);
   const incompatibleHost = Boolean(semverNewer && !hostCompatible);
+  const hostCompatibilityBlocker = incompatibleHost
+    ? {
+        channel:
+          hostEval.channel === 'insiders' || INSIDERS_TIMESTAMP_VER_RE.test(String(hostAppVersion || ''))
+            ? 'insiders'
+            : 'stable',
+        minimum:
+          hostEval.channel === 'insiders' || INSIDERS_TIMESTAMP_VER_RE.test(String(hostAppVersion || ''))
+            ? normalizeInsidersBuildFloor(minInsidersBuild) || DEFAULT_MIN_INSIDERS_BUILD
+            : minAntigravityVersion || '2.34.0',
+        current: hostAppVersion || null
+      }
+    : null;
   const incompatibleNode = Boolean(semverNewer && !nodeCompatible);
   const updateAvailable = Boolean(semverNewer && hostCompatible && nodeCompatible);
   const dismissedVersion = updateCheckState.dismissedVersion || null;
@@ -629,15 +738,23 @@ function getPublicUpdateStatus() {
     !RUN_ONCE &&
     enabled &&
     minAntigravityVersion &&
-    cachedHostAppVersion.probedAt === 0 &&
-    !cachedHostAppVersion.promise
+    cachedHostAppVersions.probedAt === 0 &&
+    !cachedHostAppVersions.promise
   ) {
-    void resolveHostAppVersionAsync().then((ver) => {
-      if (ver && ver !== updateCheckState.hostAppVersion) {
-        updateCheckState.hostAppVersion = ver;
-        if (!daemonExiting && attachedTargets.size > 0) {
-          broadcastUpdateStatusToTargets(getPublicUpdateStatus());
-        }
+    void resolveHostAppVersionsAsync().then((versions) => {
+      const refreshed = evaluateHostAppCompatibility({
+        channel: activeConfig?.channel || CLI_CHANNEL || 'auto',
+        channelVersions: versions,
+        activeChannels: getAttachedHostChannels(),
+        fallbackVersion: updateCheckState.hostAppVersion || null,
+        minAntigravityVersion: updateCheckState.minAntigravityVersion || null,
+        minInsidersBuild: updateCheckState.minInsidersBuild || null
+      });
+      if (refreshed.version && refreshed.version !== updateCheckState.hostAppVersion) {
+        updateCheckState.hostAppVersion = refreshed.version;
+      }
+      if (!daemonExiting && attachedTargets.size > 0) {
+        broadcastUpdateStatusToTargets(getPublicUpdateStatus());
       }
     });
   }
@@ -647,6 +764,7 @@ function getPublicUpdateStatus() {
     latestVersion,
     updateAvailable,
     incompatibleHost,
+    hostCompatibilityBlocker,
     incompatibleNode,
     hostAppVersion,
     minAntigravityVersion,
@@ -668,7 +786,10 @@ function getPublicUpdateStatus() {
 function getUpdateStatusPreloadSig() {
   if (SAFE_MODE || activeConfig?.modules?.updateCheck === false) return 'off';
   const st = getPublicUpdateStatus();
-  return `${st.currentVersion || ''}|${st.latestVersion || ''}|${st.updateAvailable ? 1 : 0}|${st.dismissed ? 1 : 0}|${st.incompatibleHost ? 1 : 0}|${st.incompatibleNode ? 1 : 0}|${st.checkedAt || ''}|${st.checking ? 1 : 0}|${st.upgrading ? 1 : 0}|${st.upgradeError || ''}`;
+  const blocker = st.hostCompatibilityBlocker
+    ? `${st.hostCompatibilityBlocker.channel || ''}:${st.hostCompatibilityBlocker.minimum || ''}:${st.hostCompatibilityBlocker.current || ''}`
+    : '';
+  return `${st.currentVersion || ''}|${st.latestVersion || ''}|${st.updateAvailable ? 1 : 0}|${st.dismissed ? 1 : 0}|${st.incompatibleHost ? 1 : 0}|${blocker}|${st.incompatibleNode ? 1 : 0}|${st.hostAppVersion || ''}|${st.minAntigravityVersion || ''}|${updateCheckState.minInsidersBuild || ''}|${st.minNodeVersion || ''}|${st.checkedAt || ''}|${st.checking ? 1 : 0}|${st.upgrading ? 1 : 0}|${st.upgradeError || ''}`;
 }
 
 function broadcastUpdateStatusToTargets(statusPayload) {
@@ -867,6 +988,7 @@ async function checkForPatchUpdateAsync({ force = false } = {}) {
               typeof parsed.minAntigravityVersion === 'string' && parsed.minAntigravityVersion.trim()
                 ? parsed.minAntigravityVersion.trim()
                 : null,
+            minInsidersBuild: normalizeInsidersBuildFloor(parsed.minInsidersBuild),
             minNodeVersion:
               typeof parsed.minNodeVersion === 'string' && parsed.minNodeVersion.trim() ? parsed.minNodeVersion.trim() : null,
             changelog: Array.isArray(parsed.changelog) ? parsed.changelog.filter((s) => typeof s === 'string').slice(0, 6) : [],
@@ -879,7 +1001,7 @@ async function checkForPatchUpdateAsync({ force = false } = {}) {
     };
 
     const ghUrl = loopbackCfg ? loopbackCfg.ghUrl : UPDATE_OFFICIAL_GH_URL;
-    const hostVersionPromise = resolveHostAppVersionAsync().catch(() => null);
+    const hostVersionsPromise = resolveHostAppVersionsAsync({ force }).catch(() => null);
 
     const collected = [];
     const ghRes = await fetchManifestCandidate({ id: 'github-release', url: ghUrl });
@@ -900,13 +1022,22 @@ async function checkForPatchUpdateAsync({ force = false } = {}) {
       return false;
     }
 
-    const hostAppVersion = await hostVersionPromise;
+    const hostVersions = await hostVersionsPromise;
     const checkedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
     const prevDismissed = updateCheckState.dismissedVersion || null;
     const minAntigravityVersion = resolved.minAntigravityVersion || null;
+    const minInsidersBuild = normalizeInsidersBuildFloor(resolved.minInsidersBuild);
     const minNodeVersion = resolved.minNodeVersion || null;
     const semverNewer = isPatchUpdateNewer(currentVersion, resolved.latestVersion);
-    const hostCompatible = isPatchMinVersionSatisfied(hostAppVersion, minAntigravityVersion);
+    const hostEval = evaluateHostAppCompatibility({
+      channel: activeConfig?.channel || CLI_CHANNEL || 'auto',
+      channelVersions: hostVersions,
+      activeChannels: getAttachedHostChannels(),
+      minAntigravityVersion,
+      minInsidersBuild
+    });
+    const hostAppVersion = hostEval.version;
+    const hostCompatible = hostEval.compatible;
     const nodeCompatible = isPatchMinVersionSatisfied(process.versions.node, minNodeVersion);
     const incompatibleHost = Boolean(semverNewer && !hostCompatible);
     const incompatibleNode = Boolean(semverNewer && !nodeCompatible);
@@ -918,6 +1049,7 @@ async function checkForPatchUpdateAsync({ force = false } = {}) {
       latestVersion: resolved.latestVersion,
       updateAvailable,
       minAntigravityVersion,
+      ...(minInsidersBuild ? { minInsidersBuild } : {}),
       minNodeVersion,
       hostAppVersion,
       incompatibleHost,
@@ -1021,7 +1153,11 @@ function triggerInPlaceHotUpgradeAsync() {
 
   const statusNow = getPublicUpdateStatus();
   if (statusNow.incompatibleHost && statusNow.minAntigravityVersion) {
-    lastUpgradeError = `Antigravity >= ${statusNow.minAntigravityVersion} required (current: ${statusNow.hostAppVersion || 'unknown'})`;
+    lastUpgradeError = formatHostIncompatibleError(
+      statusNow.hostAppVersion,
+      statusNow.minAntigravityVersion,
+      updateCheckState.minInsidersBuild
+    );
     broadcastUpdateStatusToTargets(getPublicUpdateStatus());
     return false;
   }
@@ -3815,6 +3951,78 @@ function loadChildScalarMetrics(childId, conversationsDir, knownStatSig = null, 
   }
 }
 
+function extractConvTokensFromBreakdown(buf) {
+  if (!(buf instanceof Uint8Array) || buf.length === 0) return null;
+  let totalConv = 0;
+  let foundAnyGroup = false;
+  let pos = 0;
+  const readVarint = (b, start, end) => {
+    let v = 0;
+    let shift = 0;
+    let p = start;
+    while (p < end) {
+      const byte = b[p++];
+      v += (byte & 0x7f) * 2 ** shift;
+      if ((byte & 0x80) === 0) return [v, p];
+      shift += 7;
+      if (shift > 53) return [0, end];
+    }
+    return [v, p];
+  };
+  while (pos < buf.length) {
+    let tag;
+    [tag, pos] = readVarint(buf, pos, buf.length);
+    const field = tag >>> 3;
+    const wire = tag & 7;
+    if (wire === 0) {
+      [, pos] = readVarint(buf, pos, buf.length);
+    } else if (wire === 2) {
+      let len;
+      [len, pos] = readVarint(buf, pos, buf.length);
+      const subEnd = Math.min(buf.length, pos + len);
+      if (field === 1) {
+        foundAnyGroup = true;
+        let gPos = pos;
+        let gType = 0;
+        let gTok = 0;
+        while (gPos < subEnd) {
+          let gTag;
+          [gTag, gPos] = readVarint(buf, gPos, subEnd);
+          const gField = gTag >>> 3;
+          const gWire = gTag & 7;
+          if (gWire === 0) {
+            let gVal;
+            [gVal, gPos] = readVarint(buf, gPos, subEnd);
+            if (gField === 2) gType = gVal;
+            else if (gField === 4) gTok = gVal;
+          } else if (gWire === 2) {
+            let gLen;
+            [gLen, gPos] = readVarint(buf, gPos, subEnd);
+            gPos = Math.min(subEnd, gPos + gLen);
+          } else if (gWire === 5) {
+            gPos += 4;
+          } else if (gWire === 1) {
+            gPos += 8;
+          } else {
+            break;
+          }
+        }
+        if (gType === 7 && gTok > 0) {
+          totalConv += gTok;
+        }
+      }
+      pos = subEnd;
+    } else if (wire === 5) {
+      pos += 4;
+    } else if (wire === 1) {
+      pos += 8;
+    } else {
+      break;
+    }
+  }
+  return foundAnyGroup ? totalConv : null;
+}
+
 function parseGenMetadataRow(r) {
   const top = parseProto(r.data);
   const chatRaw = top.get(1);
@@ -3826,6 +4034,7 @@ function parseGenMetadataRow(r) {
   const ctxWinRaw = chatStart.get(10);
   const ctxWin = ctxWinRaw instanceof Uint8Array ? parseProto(ctxWinRaw) : new Map();
   const estCtx = ctxWin.get(1) || 0;
+  const convCtx = extractConvTokensFromBreakdown(ctxWin.get(3));
   const maxCtx = ctxWin.get(4) || 0;
   const ttftRaw = chat.get(11);
   const ttftMap = ttftRaw instanceof Uint8Array ? parseProto(ttftRaw) : new Map();
@@ -3854,6 +4063,7 @@ function parseGenMetadataRow(r) {
     cacheRead,
     ctx: inTok + cacheRead,
     estCtx,
+    convCtx,
     maxCtx,
     thinkTok,
     respTok,
@@ -4022,7 +4232,24 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
         };
       }
 
-      return { empty: false, inc, userStepsCount: effectiveTurnsCount, isSubagentWakeTurns, rawTurnSteps };
+      const compactStat = db
+        .prepare('SELECT COALESCE(MAX(idx), -1) AS lastCompactIdx FROM steps WHERE step_type = 23 AND status = 3')
+        .get();
+      const lastCompactIdx = compactStat?.lastCompactIdx ?? -1;
+      const postCompactCnt =
+        lastCompactIdx >= 0
+          ? (db.prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 15 AND idx > ?').get(lastCompactIdx)?.cnt ?? 0)
+          : 0;
+      const compactedSinceLastCall = lastCompactIdx >= 0 && postCompactCnt === 0;
+
+      return {
+        empty: false,
+        inc,
+        userStepsCount: effectiveTurnsCount,
+        isSubagentWakeTurns,
+        rawTurnSteps,
+        compactedSinceLastCall
+      };
     });
 
     if (parentDbRes.empty) {
@@ -4041,7 +4268,7 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
       return emptyPayload;
     }
 
-    const { inc, userStepsCount, isSubagentWakeTurns, rawTurnSteps } = parentDbRes;
+    const { inc, userStepsCount, isSubagentWakeTurns, rawTurnSteps, compactedSinceLastCall } = parentDbRes;
     setIncrementalMetrics(dbPath, inc);
 
     const { validItems: valid, totalIn, totalCache, totalOut, totalThink, totalResp } = inc;
@@ -4173,6 +4400,56 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
     const isFullMetrics = activeConfig.metricsMode === 'full';
     const turnsUnitEn = isSubagentWakeTurns ? (userStepsCount === 1 ? 'wake' : 'wakes') : (userStepsCount === 1 ? 'turn' : 'turns');
     const turnsUnitZh = isSubagentWakeTurns ? '次唤醒' : '轮提问';
+    const clampedPct = Math.max(0, Math.min(100, ctxPct));
+    const ringVisualPct = last.ctx > 0 && clampedPct < 5 ? 5 : clampedPct;
+    const ringCircum = 36.44;
+    const ringOffset = (ringCircum * (1 - ringVisualPct / 100)).toFixed(2);
+    const ringSvg = `<svg class="ag-ctx-ring ag-ctx-ring-right ${ctxClass}" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><circle class="ag-ctx-ring-track" cx="8" cy="8" r="5.8" fill="none" stroke-width="2.1"/><circle class="ag-ctx-ring-fill" cx="8" cy="8" r="5.8" fill="none" stroke-width="2.1" stroke-linecap="round" stroke-dasharray="${ringCircum}" stroke-dashoffset="${ringOffset}" transform="rotate(-90 8 8)"/></svg>`;
+    const usedTokStr = fmtTok(last.ctx);
+    const ctxRatioStr =
+      usedTokStr.endsWith('k') && limitStr.endsWith('k')
+        ? `${usedTokStr.slice(0, -1)}/${limitStr}`
+        : `${usedTokStr}/${limitStr}`;
+    const resolveCacheTier = (rateVal) =>
+      rateVal >= 95 ? 'good' : rateVal >= 90 ? 'fair' : rateVal >= 50 ? 'low' : 'bad';
+    const lastCacheTier = resolveCacheTier(Number(lastCacheRate) || 0);
+    const sessionCacheTier = resolveCacheTier(Number(sessionCacheRate) || 0);
+    const ctxVolTier = last.ctx > 400000 ? 'bad' : last.ctx >= 200000 ? 'fair' : 'good';
+    const compactPillTag = compactedSinceLastCall
+      ? `<span class="ag-sep">·</span><span class="ag-ctx-compacted-dot" title="${isEnMetrics ? 'Compacted since last response' : '上一轮刚完成上下文自动压缩'}">${isEnMetrics ? 'Cmp' : '已压'}</span>`
+      : '';
+
+    // Official Context Window Breakdown aligned to API-verified `last.ctx` so Instr + Conv === Used
+    const hasBreakdown = typeof last.convCtx === 'number' && last.estCtx > 0;
+    const rawInstrEst = hasBreakdown ? Math.max(0, last.estCtx - Math.min(last.convCtx, last.estCtx)) : 0;
+    const instrTok = hasBreakdown ? Math.min(last.ctx, Math.round(last.ctx * (rawInstrEst / last.estCtx))) : 0;
+    const convTok = hasBreakdown ? Math.max(0, last.ctx - instrTok) : last.ctx;
+    const freeTok = Math.max(0, contextLimitTokens - last.ctx);
+    const instrBarPct = contextLimitTokens > 0 ? Math.min(100, (instrTok / contextLimitTokens) * 100) : 0;
+    const convBarPct = contextLimitTokens > 0 ? Math.min(100 - instrBarPct, (convTok / contextLimitTokens) * 100) : 0;
+
+    const ctxBreakdownSectionEn = [
+      `<div class="ag-tt-hdr"><span>Context Window</span><span class="ag-tt-hdr-meta ag-tt-num-${ctxVolTier}">${clampedPct}% used · ${fmtTok(last.ctx)} / ${limitStr}</span></div>`,
+      `<div class="ag-tt-ctx-stack" role="img"><span class="ag-tt-ctx-seg-instr" style="width:${instrBarPct.toFixed(1)}%"></span><span class="ag-tt-ctx-seg-conv ${ctxClass}" style="width:${convBarPct.toFixed(1)}%"></span></div>`,
+      hasBreakdown
+        ? `<div class="ag-tt-ctx-legend"><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-instr"></i>Instructions &amp; tools <b>${fmtTok(instrTok)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-conv"></i>Conversation <b>${fmtTok(convTok)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-free"></i>Free <b>${fmtTok(freeTok)}</b></span></div>`
+        : `<div class="ag-tt-ctx-legend"><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-conv"></i>Used <b>${fmtTok(last.ctx)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-free"></i>Free <b>${fmtTok(freeTok)}</b></span></div>`,
+      compactedSinceLastCall
+        ? `<div class="ag-tt-compact-note">⟳ Compacted since the last response; counts update after the next turn.</div>`
+        : ''
+    ].join('');
+
+    const ctxBreakdownSectionZh = [
+      `<div class="ag-tt-hdr"><span>上下文窗口</span><span class="ag-tt-hdr-meta ag-tt-num-${ctxVolTier}">已用 ${clampedPct}% · ${fmtTok(last.ctx)} / ${limitStr}</span></div>`,
+      `<div class="ag-tt-ctx-stack" role="img"><span class="ag-tt-ctx-seg-instr" style="width:${instrBarPct.toFixed(1)}%"></span><span class="ag-tt-ctx-seg-conv ${ctxClass}" style="width:${convBarPct.toFixed(1)}%"></span></div>`,
+      hasBreakdown
+        ? `<div class="ag-tt-ctx-legend"><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-instr"></i>指令与工具 <b>${fmtTok(instrTok)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-conv"></i>对话上下文 <b>${fmtTok(convTok)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-free"></i>剩余可用 <b>${fmtTok(freeTok)}</b></span></div>`
+        : `<div class="ag-tt-ctx-legend"><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-conv"></i>当前已用 <b>${fmtTok(last.ctx)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-free"></i>剩余可用 <b>${fmtTok(freeTok)}</b></span></div>`,
+      compactedSinceLastCall
+        ? `<div class="ag-tt-compact-note">⟳ 上一轮回复后已完成上下文自动压缩，下一轮将刷新水位。</div>`
+        : ''
+    ].join('');
+
     let inlineHtml = '';
     let tooltipHtml = '';
 
@@ -4180,14 +4457,14 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
       const subInlineHtml =
         childCount > 0 ? `<span class="ag-sep">·</span><span class="ag-sub-badge">+${childCount} sub</span>` : '';
       inlineHtml = [
-        `<span>${Math.round(displayTps)} tok/s</span>`,
+        `<span class="ag-ring-after">${Math.round(displayTps)}tok/s</span>`,
         `<span class="ag-sep">·</span>`,
-        `<span>${useStream ? 'TTFT' : 'Hold'} ${last.ttft.toFixed(1)}s</span>`,
-        `<span class="ag-sep">·</span>`,
-        `<span>Ctx ${fmtTok(last.ctx)}/${limitStr} <span class="${ctxClass}">(${ctxPct}%)</span></span>`,
+        `<span class="${ctxClass}">${ctxRatioStr}</span>`,
         `<span class="ag-sep">·</span>`,
         `<span>Out ${fmtTok(last.outTok)}</span>`,
-        subInlineHtml
+        compactPillTag,
+        subInlineHtml,
+        ringSvg
       ].join('');
 
       const turnOutDetailEn = turnAllThinkUnreported
@@ -4234,43 +4511,38 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
 
       tooltipHtml = isEnMetrics
         ? [
-            `<div class="ag-tt-hdr">Latest Call (Gen #${last.idx + 1})</div>`,
+            ctxBreakdownSectionEn,
+            `<div class="ag-tt-hdr ag-tt-sec">Latest Call (Gen #${last.idx + 1})</div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">Throughput</span><span class="ag-tt-val">${useStream ? `Stream ${rawStreamTps.toFixed(1)} tok/s | ` : ''}E2E ${e2eTps.toFixed(1)} tok/s</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">Latency</span><span class="ag-tt-val">${useStream ? `TTFT ${last.ttft.toFixed(2)}s | Stream ${last.stream.toFixed(2)}s | Total ${last.totDur.toFixed(2)}s` : `Wait ${last.ttft.toFixed(2)}s | Flush ${last.stream.toFixed(2)}s | Total ${last.totDur.toFixed(2)}s`}</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">Context</span><span class="ag-tt-val">${fmtNum(last.ctx)} (New ${fmtNum(last.inTok)} + Cache ${fmtNum(last.cacheRead)}, ${lastCacheRate}%)</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">Step Output</span><span class="ag-tt-val">${stepOutValEn}</span></div>`,
             turnRowHtml,
             `<div class="ag-tt-hdr ag-tt-sec">Session Total (${userStepsCount} ${turnsUnitEn} / ${valid.length} calls)</div>`,
-            `<div class="ag-tt-row"><span class="ag-tt-lbl">Compaction</span><span class="ag-tt-val">${fmtTok(last.ctx)} / ${limitStr} (${ctxPct}%) · ${fmtTok(remainCtx)} left</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">Total Input</span><span class="ag-tt-val">New ${fmtTok(totalIn)} + Cache ${fmtTok(totalCache)} (${sessionCacheRate}% hit)</span></div>`,
             subRowHtml,
             outputRowHtml
           ].join('')
         : [
-            `<div class="ag-tt-hdr">本轮最新调用 (Gen #${last.idx + 1})</div>`,
+            ctxBreakdownSectionZh,
+            `<div class="ag-tt-hdr ag-tt-sec">本轮最新调用 (Gen #${last.idx + 1})</div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">生成速度</span><span class="ag-tt-val">${useStream ? `流式 ${rawStreamTps.toFixed(1)} tok/s | ` : ''}端到端（含等待） ${e2eTps.toFixed(1)} tok/s</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">响应耗时</span><span class="ag-tt-val">${useStream ? `TTFT ${last.ttft.toFixed(2)}s | 流式 ${last.stream.toFixed(2)}s | 总计 ${last.totDur.toFixed(2)}s` : `等待 ${last.ttft.toFixed(2)}s | 刷出 ${last.stream.toFixed(2)}s | 总计 ${last.totDur.toFixed(2)}s`}</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">当前上下文</span><span class="ag-tt-val">${fmtNum(last.ctx)} (新增 ${fmtNum(last.inTok)} + 缓存 ${fmtNum(last.cacheRead)}, ${lastCacheRate}%)</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">本步输出量</span><span class="ag-tt-val">${stepOutValZh}</span></div>`,
             turnRowHtml,
             `<div class="ag-tt-hdr ag-tt-sec">当前会话累计 (${userStepsCount} ${turnsUnitZh} / ${valid.length} 次有效调用)</div>`,
-            `<div class="ag-tt-row"><span class="ag-tt-lbl">压缩水位线</span><span class="ag-tt-val">${fmtTok(last.ctx)} / ${limitStr} (${ctxPct}%) · 距压缩余 ${fmtTok(remainCtx)}</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">累计输入量</span><span class="ag-tt-val">新增 ${fmtTok(totalIn)} + 缓存读取 ${fmtTok(totalCache)} (命中率 ${sessionCacheRate}%)</span></div>`,
             subRowHtml,
             outputRowHtml
           ].join('');
     } else {
-      const clampedPct = Math.max(0, Math.min(100, ctxPct));
-      const ringVisualPct = last.ctx > 0 && clampedPct < 5 ? 5 : clampedPct;
-      const ringCircum = 36.44;
-      const ringOffset = (ringCircum * (1 - ringVisualPct / 100)).toFixed(2);
-      const ringSvg = `<svg class="ag-ctx-ring ${ctxClass}" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><circle class="ag-ctx-ring-track" cx="8" cy="8" r="5.8" fill="none" stroke-width="2.1"/><circle class="ag-ctx-ring-fill" cx="8" cy="8" r="5.8" fill="none" stroke-width="2.1" stroke-linecap="round" stroke-dasharray="${ringCircum}" stroke-dashoffset="${ringOffset}" transform="rotate(-90 8 8)"/></svg>`;
-
       inlineHtml = [
-        ringSvg,
-        `<span class="ag-ring-after">${Math.round(displayTps)} tok/s</span>`,
+        `<span class="ag-ring-after">${Math.round(displayTps)}tok/s</span>`,
         `<span class="ag-sep">·</span>`,
-        `<span>${useStream ? 'TTFT' : 'Hold'} ${last.ttft.toFixed(1)}s</span>`
+        `<span class="${ctxClass}">${ctxRatioStr}</span>`,
+        compactPillTag,
+        ringSvg
       ].join('');
 
       const turnDisplayNum = userStepsCount > 0 ? userStepsCount : last.idx + 1;
@@ -4287,12 +4559,6 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
       const thinkRatioPct = splitSum > 0 ? Math.round(((effectiveTurnThink || 0) / splitSum) * 100) : 0;
       const respRatioPct = 100 - thinkRatioPct;
 
-      const resolveCacheTier = (rateVal) =>
-        rateVal >= 95 ? 'good' : rateVal >= 90 ? 'fair' : rateVal >= 50 ? 'low' : 'bad';
-      const lastCacheTier = resolveCacheTier(Number(lastCacheRate) || 0);
-      const sessionCacheTier = resolveCacheTier(Number(sessionCacheRate) || 0);
-      const ctxVolTier = last.ctx > 400000 ? 'bad' : last.ctx >= 200000 ? 'fair' : 'good';
-
       const compactSplitRowEn = effectiveThinkUnreported
         ? `<div class="ag-tt-row ag-tt-row-merged"><span class="ag-tt-lbl">Output</span><span class="ag-tt-val">${fmtTok(effectiveTurnOut)} <span class="ag-tt-lbl">(Think+Resp merged)</span></span></div>`
         : `<div class="ag-tt-row ag-tt-row-merged"><span class="ag-tt-lbl">Output Split</span><span class="ag-tt-split-group"><span class="ag-tt-split-ratio ag-tt-think-lbl">Think ${thinkRatioPct}%</span><span class="ag-tt-split-track"><span class="ag-tt-split-think" style="width:${thinkRatioPct}%"></span><span class="ag-tt-split-resp" style="width:${respRatioPct}%"></span></span><span class="ag-tt-split-ratio ag-tt-resp-lbl">Resp ${respRatioPct}%</span></span></div>`;
@@ -4304,22 +4570,20 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
 
       tooltipHtml = isEnMetrics
         ? [
-            `<div class="ag-tt-hdr"><span>Current Turn</span><span class="ag-tt-hdr-meta">${turnHdrLabelEn} · ${effectiveTurnSteps} ${effectiveTurnSteps === 1 ? 'step' : 'steps'} · ${turnDurStr}</span></div>`,
+            ctxBreakdownSectionEn,
+            `<div class="ag-tt-hdr ag-tt-sec"><span>Cache &amp; Telemetry</span><span class="ag-tt-hdr-meta">${turnHdrLabelEn} · ${effectiveTurnSteps} ${effectiveTurnSteps === 1 ? 'step' : 'steps'} · ${userStepsCount} ${turnsUnitEn}</span></div>`,
+            `<div class="ag-tt-row ag-tt-row-merged"><span class="ag-tt-lbl">Prompt Cache</span><span class="ag-tt-compact-right"><span class="ag-tt-val">+${fmtTok(effectiveTurnIn)} new</span><span class="ag-tt-cache-tag ag-cache-${lastCacheTier}">Turn ${lastCacheRate}%</span><span class="ag-tt-lbl">· Avg <b class="ag-tt-num-${sessionCacheTier}">${sessionCacheRate}%</b></span></span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">Throughput</span><span class="ag-tt-val">${useStream ? `Stream ${rawStreamTps.toFixed(1)} tok/s | ` : ''}E2E ${e2eTps.toFixed(1)} tok/s</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">Latency</span><span class="ag-tt-val">${useStream ? `TTFT ${last.ttft.toFixed(2)}s | Stream ${last.stream.toFixed(2)}s | Total ${last.totDur.toFixed(2)}s` : `Wait ${last.ttft.toFixed(2)}s | Flush ${last.stream.toFixed(2)}s | Total ${last.totDur.toFixed(2)}s`}</span></div>`,
-            `<div class="ag-tt-row ag-tt-row-merged"><span class="ag-tt-lbl">Net Input</span><span class="ag-tt-compact-right"><span class="ag-tt-val">+${fmtTok(effectiveTurnIn)}</span><span class="ag-tt-cache-tag ag-cache-${lastCacheTier}">Cache ${lastCacheRate}%</span></span></div>`,
-            compactSplitRowEn,
-            `<div class="ag-tt-hdr ag-tt-sec"><span>Session Total</span><span class="ag-tt-hdr-meta">${userStepsCount} ${turnsUnitEn} / ${valid.length} calls</span></div>`,
-            `<div class="ag-tt-row ag-tt-row-merged"><span class="ag-tt-bar-group"><span class="ag-tt-ctx-bar"><span class="ag-tt-ctx-fill ${ctxClass}" style="width:${clampedPct}%"></span></span><span class="ag-tt-bar-lbl ag-tt-num-${ctxVolTier}">${fmtTok(last.ctx)}/${limitStr} (${ctxPct}%)</span></span><span class="ag-tt-nowrap"><span class="ag-tt-lbl">Avg Cache </span><span class="ag-tt-val ag-tt-num-${sessionCacheTier}">${sessionCacheRate}%</span></span></div>`
+            compactSplitRowEn
           ].join('')
         : [
-            `<div class="ag-tt-hdr"><span>当前轮次</span><span class="ag-tt-hdr-meta">${turnHdrLabelZh} 总${effectiveTurnSteps}步 共耗时${turnDurStr}</span></div>`,
+            ctxBreakdownSectionZh,
+            `<div class="ag-tt-hdr ag-tt-sec"><span>缓存与轮次指标</span><span class="ag-tt-hdr-meta">${turnHdrLabelZh} (${effectiveTurnSteps}步/${turnDurStr}) · 累计${userStepsCount}${turnsUnitZh}</span></div>`,
+            `<div class="ag-tt-row ag-tt-row-merged"><span class="ag-tt-lbl">缓存与净增</span><span class="ag-tt-compact-right"><span class="ag-tt-val">净增 +${fmtTok(effectiveTurnIn)}</span><span class="ag-tt-cache-tag ag-cache-${lastCacheTier}">本轮 ${lastCacheRate}%</span><span class="ag-tt-lbl">· 均缓 <b class="ag-tt-num-${sessionCacheTier}">${sessionCacheRate}%</b></span></span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">生成速度</span><span class="ag-tt-val">${useStream ? `流式 ${rawStreamTps.toFixed(1)} tok/s | ` : ''}端到端 ${e2eTps.toFixed(1)} tok/s</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">响应耗时</span><span class="ag-tt-val">${useStream ? `TTFT ${last.ttft.toFixed(2)}s | 流式 ${last.stream.toFixed(2)}s | 总计 ${last.totDur.toFixed(2)}s` : `等待 ${last.ttft.toFixed(2)}s | 刷出 ${last.stream.toFixed(2)}s | 总计 ${last.totDur.toFixed(2)}s`}</span></div>`,
-            `<div class="ag-tt-row ag-tt-row-merged"><span class="ag-tt-lbl">本轮净增</span><span class="ag-tt-compact-right"><span class="ag-tt-val">+${fmtTok(effectiveTurnIn)}</span><span class="ag-tt-cache-tag ag-cache-${lastCacheTier}">缓存率 ${lastCacheRate}%</span></span></div>`,
-            compactSplitRowZh,
-            `<div class="ag-tt-hdr ag-tt-sec"><span>会话总计</span><span class="ag-tt-hdr-meta">${userStepsCount} ${turnsUnitZh} / ${valid.length} 次调用</span></div>`,
-            `<div class="ag-tt-row ag-tt-row-merged"><span class="ag-tt-bar-group"><span class="ag-tt-ctx-bar"><span class="ag-tt-ctx-fill ${ctxClass}" style="width:${clampedPct}%"></span></span><span class="ag-tt-bar-lbl ag-tt-num-${ctxVolTier}">${fmtTok(last.ctx)}/${limitStr} (${ctxPct}%)</span></span><span class="ag-tt-nowrap"><span class="ag-tt-lbl">全轮次平均缓存 </span><span class="ag-tt-val ag-tt-num-${sessionCacheTier}">${sessionCacheRate}%</span></span></div>`
+            compactSplitRowZh
           ].join('');
     }
 
@@ -6130,8 +6394,9 @@ function attachTarget(target, endpoint) {
       const schedulePendingRetry = () => {
         clearPendingTimer();
         if (!pendingProbe || hostConfirmed || nonHostSettled || ws.readyState !== WebSocket.OPEN) return;
-        if (pendingRetryCount >= 40) {
+        if (pendingRetryCount >= 90) {
           pendingProbe = false;
+          forceFullHttpScanNextTick = true;
           if (attachedTargets.get(target.id)?.ws === ws) {
             attachedTargets.delete(target.id);
             targetThemeModes.delete(target.id);
@@ -6439,6 +6704,7 @@ function attachTarget(target, endpoint) {
                   latestVersion: updateCheckState.latestVersion,
                   updateAvailable: statusBefore.updateAvailable,
                   minAntigravityVersion: updateCheckState.minAntigravityVersion,
+                  ...(updateCheckState.minInsidersBuild ? { minInsidersBuild: updateCheckState.minInsidersBuild } : {}),
                   minNodeVersion: updateCheckState.minNodeVersion,
                   hostAppVersion: statusBefore.hostAppVersion,
                   incompatibleHost: statusBefore.incompatibleHost,
@@ -6462,6 +6728,7 @@ function attachTarget(target, endpoint) {
                 latestVersion: updateCheckState.latestVersion,
                 updateAvailable: statusBefore.updateAvailable,
                 minAntigravityVersion: updateCheckState.minAntigravityVersion,
+                ...(updateCheckState.minInsidersBuild ? { minInsidersBuild: updateCheckState.minInsidersBuild } : {}),
                 minNodeVersion: updateCheckState.minNodeVersion,
                 hostAppVersion: statusBefore.hostAppVersion,
                 incompatibleHost: statusBefore.incompatibleHost,
@@ -6594,16 +6861,20 @@ let isSyncing = false;
 let syncTickCount = 0;
 
 const fallbackBackoffUntil = new Map();
+let forceFullHttpScanNextTick = false;
 const CDP_RELAUNCH_GUARD_FILE = path.join(os.tmpdir(), 'ag-cdp-relaunch-guard.json');
-const CDP_RELAUNCH_UNCONFIRMED_COOLDOWN_MS = 60000;
-const CDP_RELAUNCH_CONFIRMED_COOLDOWN_MS = 8000;
-const CDP_RELAUNCH_POST_CONFIRM_SETTLE_MS = 3000;
+const CDP_RELAUNCH_UNCONFIRMED_COOLDOWN_MS = 20000;
+const CDP_RELAUNCH_CONFIRMED_COOLDOWN_MS = 4000;
+const CDP_RELAUNCH_POST_CONFIRM_SETTLE_MS = 2000;
 const CDP_RELAUNCH_BURST_WINDOW_MS = 300000;
-const CDP_RELAUNCH_MAX_PER_BURST_WINDOW = 3;
+const CDP_RELAUNCH_MAX_UNCONFIRMED_STREAK = 3;
+const CDP_RELAUNCH_MAX_PER_BURST_WINDOW = 8;
 const ignoredUnflaggedHostPids = new Set();
 const exemptedHostPidByChannel = new Map();
 const deferredGuardLoggedPids = new Set();
+const deferredWalLoggedPids = new Set();
 const confirmedGuardRelaunchAtByChannel = new Map();
+const walSnapshotByFile = new Map();
 const NON_HOST_CMD_RE = /--type=|--crashpad|--utility-sub-type=|--import=|sidecar_sdk|--ms-enable-electron-run-as-node/i;
 let isCdpRelaunching = false;
 
@@ -6616,12 +6887,14 @@ function normalizeChannelGuardState(guard, channel) {
   const entryLastAt = Number(entry.lastRelaunchAtMs) || 0;
   const lastRelaunchAtMs = Math.max(entryLastAt, topLastAt);
   const cdpConfirmedAtMs = Number(entry.cdpConfirmedAtMs) || 0;
+  const unconfirmedStreak = Math.max(0, Number(entry.unconfirmedStreak) || 0);
   const recentRelaunchTimestamps = Array.isArray(entry.recentRelaunchTimestamps)
     ? entry.recentRelaunchTimestamps.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0)
     : [];
   return {
     lastRelaunchAtMs,
     cdpConfirmedAtMs,
+    unconfirmedStreak,
     recentRelaunchTimestamps
   };
 }
@@ -6631,11 +6904,11 @@ function markChannelRelaunchCdpConfirmed(channel) {
   const guard = readJsonSafe(CDP_RELAUNCH_GUARD_FILE, null);
   if (!guard || typeof guard !== 'object') return;
   const chState = normalizeChannelGuardState(guard, channel);
-  if (!chState.lastRelaunchAtMs || chState.cdpConfirmedAtMs > chState.lastRelaunchAtMs) {
+  if (!chState.lastRelaunchAtMs || (chState.cdpConfirmedAtMs > chState.lastRelaunchAtMs && chState.unconfirmedStreak === 0)) {
     confirmedGuardRelaunchAtByChannel.set(channel, chState.lastRelaunchAtMs);
     return;
   }
-  if (confirmedGuardRelaunchAtByChannel.get(channel) === chState.lastRelaunchAtMs) {
+  if (confirmedGuardRelaunchAtByChannel.get(channel) === chState.lastRelaunchAtMs && chState.unconfirmedStreak === 0) {
     return;
   }
   const nowMs = Date.now();
@@ -6649,6 +6922,7 @@ function markChannelRelaunchCdpConfirmed(channel) {
     ...prevEntry,
     lastRelaunchAtMs: chState.lastRelaunchAtMs,
     cdpConfirmedAtMs: confirmedAtMs,
+    unconfirmedStreak: 0,
     recentRelaunchTimestamps: chState.recentRelaunchTimestamps.filter(
       (ts) => ts <= nowMs + 5000 && nowMs - ts < CDP_RELAUNCH_BURST_WINDOW_MS
     )
@@ -6676,6 +6950,17 @@ function evaluateCdpRelaunchGuard(guard, channel, pid, nowMs, remainingWindowMs)
   const recentBurst = chState.recentRelaunchTimestamps.filter(
     (ts) => ts <= nowMs + 5000 && nowMs - ts < CDP_RELAUNCH_BURST_WINDOW_MS
   );
+  if (
+    chState.unconfirmedStreak >= CDP_RELAUNCH_MAX_UNCONFIRMED_STREAK &&
+    recentBurst.length >= CDP_RELAUNCH_MAX_UNCONFIRMED_STREAK
+  ) {
+    return {
+      action: 'exempt',
+      reason: 'unconfirmed-streak-limit',
+      remainingCooldownMs: CDP_RELAUNCH_BURST_WINDOW_MS,
+      detail: `unconfirmedStreak=${chState.unconfirmedStreak}/${CDP_RELAUNCH_MAX_UNCONFIRMED_STREAK}`
+    };
+  }
   if (recentBurst.length >= CDP_RELAUNCH_MAX_PER_BURST_WINDOW) {
     return {
       action: 'exempt',
@@ -6698,8 +6983,8 @@ function evaluateCdpRelaunchGuard(guard, channel, pid, nowMs, remainingWindowMs)
     }
 
     if (remainingCooldownMs > 0) {
-      // 冷却即将到期且当前冷启动窗口仍充裕时暂缓本拍（不永久豁免 PID），待下一拍冷却结束即自动接力
-      if (Number.isFinite(remainingWindowMs) && remainingCooldownMs + 500 < remainingWindowMs) {
+      // 冷却即将到期且当前接管窗口仍可覆盖时一律暂缓本拍（绝不永久拉黑 PID），待冷却结束即刻无感接管
+      if (!Number.isFinite(remainingWindowMs) || remainingCooldownMs < remainingWindowMs + 2500) {
         return {
           action: 'defer',
           reason: confirmedAfterLast ? 'confirmed-cooldown-defer' : 'unconfirmed-cooldown-defer',
@@ -6763,6 +7048,13 @@ function pruneIgnoredHostPids() {
     for (const pid of Array.from(deferredGuardLoggedPids)) {
       if (!isPidAlive(pid)) {
         deferredGuardLoggedPids.delete(pid);
+      }
+    }
+  }
+  if (deferredWalLoggedPids.size > 0) {
+    for (const pid of Array.from(deferredWalLoggedPids)) {
+      if (!isPidAlive(pid)) {
+        deferredWalLoggedPids.delete(pid);
       }
     }
   }
@@ -6863,26 +7155,81 @@ function probeRunningHostProcesses(channelMode = 'auto', endpoints = [], reachab
   return found;
 }
 
-function hasActiveConversationWalWrite(endpoint, windowSec = 15, minWalMtimeMs = 0) {
+function hasSustainedConversationWalActivity(endpoint, windowSec = 12, procBirthMs = 0, { updateSnapshots = true } = {}) {
   if (!endpoint || !endpoint.conversationsDir) return false;
   const now = Date.now();
   const windowMs = windowSec * 1000;
+  // 客户端冷启动前 4.5s 内自动恢复上次会话视图 / language_server 初始化会单次触碰 .db-wal；
+  // 仅当修改发生在启动 4.5s 之后，或跨两个采样拍发生持续体积/时间戳推进时，才判定为真实流式会话写入。
+  const coldBootRestoreGraceEndMs = procBirthMs > 0 ? procBirthMs + 4500 : 0;
+  let active = false;
+
   try {
-    if (!fs.existsSync(endpoint.conversationsDir)) return false;
-    for (const name of fs.readdirSync(endpoint.conversationsDir)) {
-      if (!name.endsWith('.db-wal')) continue;
-      const st = fs.statSync(path.join(endpoint.conversationsDir, name), { throwIfNoEntry: false });
-      if (
-        st &&
-        st.size > 4096 &&
-        now - st.mtimeMs < windowMs &&
-        (!minWalMtimeMs || st.mtimeMs >= minWalMtimeMs)
-      ) {
-        return true;
+    if (fs.existsSync(endpoint.conversationsDir)) {
+      for (const name of fs.readdirSync(endpoint.conversationsDir)) {
+        if (!name.endsWith('.db-wal')) continue;
+        const fullPath = path.join(endpoint.conversationsDir, name);
+        const st = fs.statSync(fullPath, { throwIfNoEntry: false });
+        if (!st || st.size <= 4096) continue;
+        const prev = walSnapshotByFile.get(fullPath);
+        let growthCount = prev?.growthCount || 0;
+        if (updateSnapshots) {
+          if (procBirthMs > 0 && prev && prev.seenAtMs < procBirthMs) {
+            growthCount = 0;
+          } else if (prev && (st.mtimeMs > prev.mtimeMs || st.size !== prev.size)) {
+            growthCount = now - prev.seenAtMs <= 15000 ? growthCount + 1 : 1;
+          } else if (!prev) {
+            growthCount = 0;
+          }
+          walSnapshotByFile.set(fullPath, {
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+            seenAtMs: now,
+            growthCount
+          });
+        }
+        if (now - st.mtimeMs >= windowMs) continue;
+        if (procBirthMs > 0 && st.mtimeMs < procBirthMs) continue;
+        if (coldBootRestoreGraceEndMs > 0 && st.mtimeMs < coldBootRestoreGraceEndMs && growthCount < 1) {
+          continue;
+        }
+        active = true;
       }
     }
   } catch {}
-  return false;
+
+  if (updateSnapshots && walSnapshotByFile.size > 256) {
+    for (const [k, v] of walSnapshotByFile.entries()) {
+      if (now - v.seenAtMs > 120000) walSnapshotByFile.delete(k);
+    }
+  }
+  return active;
+}
+
+function isRecentHostBinaryUpdate(exePath, withinSec = 180) {
+  if (!exePath) return false;
+  try {
+    const st = fs.statSync(exePath, { throwIfNoEntry: false });
+    if (!st) return false;
+    return Date.now() - st.mtimeMs <= withinSec * 1000;
+  } catch {
+    return false;
+  }
+}
+
+function computeColdStartTakeoverWindowSec(proc, endpoint) {
+  if (proc.hasUpdatedFlag || isRecentHostBinaryUpdate(proc.exePath, 180)) {
+    return { maxWindowSec: 90, windowMode: 'post-client-update' };
+  }
+  try {
+    if (os.uptime() < 240) {
+      return { maxWindowSec: 120, windowMode: 'early-os-boot' };
+    }
+  } catch {}
+  if (process.uptime() < 25 && !hasSustainedConversationWalActivity(endpoint, 45, 0, { updateSnapshots: false })) {
+    return { maxWindowSec: 65, windowMode: 'daemon-resurrection-catchup' };
+  }
+  return { maxWindowSec: 35, windowMode: 'normal-cold-start' };
 }
 
 function tokenizeRelaunchCmdLine(cmdLine) {
@@ -7226,23 +7573,26 @@ function maybeAutoRelaunchColdStartWithoutCdp(reachableChannels = null) {
     const ep = activeConfig.endpoints.find((e) => e.channel === proc.channel) || activeConfig.endpoints[0];
     if (reachableChannels ? reachableChannels.has(proc.channel) : ep && readPort(ep.portFile)) continue;
 
-    const maxWindowSec = proc.hasUpdatedFlag ? 25 : 12;
+    const { maxWindowSec, windowMode } = computeColdStartTakeoverWindowSec(proc, ep);
     if (proc.elapsedSec > maxWindowSec) {
       ignoredUnflaggedHostPids.add(proc.pid);
       exemptedHostPidByChannel.set(proc.channel, proc.pid);
-      const msg = `[Daemon] Detected running Antigravity (${proc.channel}, PID ${proc.pid}, uptime ${proc.elapsedSec}s) started without --remote-debugging-port; skipping auto-relaunch to protect active session. Run \`node ${path.join(ROOT_DIR, 'install.mjs')} relaunch\` when idle.`;
+      deferredWalLoggedPids.delete(proc.pid);
+      deferredGuardLoggedPids.delete(proc.pid);
+      const msg = `[Daemon] Detected running Antigravity (${proc.channel}, PID ${proc.pid}, uptime ${proc.elapsedSec}s > ${maxWindowSec}s ${windowMode}) started without --remote-debugging-port; skipping auto-relaunch to protect active session. Run \`node ${path.join(ROOT_DIR, 'install.mjs')} relaunch\` when idle.`;
       console.log(msg);
       logDaemonEvent(msg);
       continue;
     }
 
-    const procBirthMs = Number.isFinite(proc.elapsedSec) ? Date.now() - proc.elapsedSec * 1000 + 800 : 0;
-    if (hasActiveConversationWalWrite(ep, 15, procBirthMs)) {
-      ignoredUnflaggedHostPids.add(proc.pid);
-      exemptedHostPidByChannel.set(proc.channel, proc.pid);
-      const msg = `[Daemon] Skipped cold-start auto-relaunch for PID ${proc.pid}: active conversation WAL write detected after process start.`;
-      console.log(msg);
-      logDaemonEvent(msg);
+    const procBirthMs = Number.isFinite(proc.elapsedSec) ? Date.now() - proc.elapsedSec * 1000 : 0;
+    if (hasSustainedConversationWalActivity(ep, 12, procBirthMs)) {
+      if (!deferredWalLoggedPids.has(proc.pid)) {
+        deferredWalLoggedPids.add(proc.pid);
+        logDaemonEvent(
+          `Deferring cold-start auto-relaunch for PID ${proc.pid} (${proc.channel}, age ${proc.elapsedSec}s/${maxWindowSec}s): sustained conversation WAL activity detected; will retry once idle within window.`
+        );
+      }
       continue;
     }
 
@@ -7264,6 +7614,7 @@ function maybeAutoRelaunchColdStartWithoutCdp(reachableChannels = null) {
       ignoredUnflaggedHostPids.add(proc.pid);
       exemptedHostPidByChannel.set(proc.channel, proc.pid);
       deferredGuardLoggedPids.delete(proc.pid);
+      deferredWalLoggedPids.delete(proc.pid);
       const msg = `[Daemon] Skipped cold-start auto-relaunch for Antigravity (${proc.channel}, PID ${proc.pid}): guard ${guardEval.reason} (${guardEval.detail}). Run \`node ${path.join(ROOT_DIR, 'install.mjs')} relaunch\` when idle.`;
       console.log(msg);
       logDaemonEvent(msg);
@@ -7274,9 +7625,10 @@ function maybeAutoRelaunchColdStartWithoutCdp(reachableChannels = null) {
     try {
       ignoredUnflaggedHostPids.add(proc.pid);
       deferredGuardLoggedPids.delete(proc.pid);
+      deferredWalLoggedPids.delete(proc.pid);
       confirmedGuardRelaunchAtByChannel.delete(proc.channel);
       const relaunchNowMs = Date.now();
-      const reason = proc.hasUpdatedFlag ? 'cold-start-post-update' : 'cold-start-unflagged';
+      const reason = proc.hasUpdatedFlag ? 'cold-start-post-update' : `cold-start-${windowMode}`;
       const prevByChannel =
         guard && typeof guard.byChannel === 'object' && !Array.isArray(guard.byChannel) ? { ...guard.byChannel } : {};
       const prevChState = normalizeChannelGuardState(guard, proc.channel);
@@ -7290,6 +7642,7 @@ function maybeAutoRelaunchColdStartWithoutCdp(reachableChannels = null) {
         lastRelaunchAtMs: relaunchNowMs,
         lastOldPid: proc.pid,
         cdpConfirmedAtMs: 0,
+        unconfirmedStreak: (prevChState.unconfirmedStreak || 0) + 1,
         reason,
         recentRelaunchTimestamps: nextRecent
       };
@@ -7417,7 +7770,8 @@ async function sync() {
     if (!isEventDiscoveryEnabled()) {
       closeAllBrowserWatchers();
     }
-    const shouldHeartbeatCheck = bundleChanged || syncTickCount % 6 === 1;
+    const shouldHeartbeatCheck = bundleChanged || forceFullHttpScanNextTick || syncTickCount % 6 === 1;
+    forceFullHttpScanNextTick = false;
 
     const activeTargetIds = new Set();
     const seenRawTargetIds = new Set();
@@ -7566,8 +7920,11 @@ async function sync() {
       }
     }
 
-    // 2.33.0+ 冷启动无标记自愈（M2）：仅在 0 活跃 CDP 目标且无可达 CDP 通道时按严苛冷启动时间窗探测并自动接力重启
-    if (pendingPages.length === 0 && attachedTargets.size === 0 && reachableChannels.size === 0) {
+    // 2.33.0+ 冷启动无标记自愈（M2）：按通道独立检测尚未接入 CDP 的通道（即使 stable/insiders 另一通道已连接也不漏检；已连接或空闲通道经 SingletonLock 0.01ms 零子进程短路）
+    const hasUnreachedConfiguredChannel = activeConfig.endpoints.some(
+      (ep) => ep.channelInstalled !== false && !reachableChannels.has(ep.channel)
+    );
+    if (hasUnreachedConfiguredChannel) {
       maybeAutoRelaunchColdStartWithoutCdp(reachableChannels);
     }
 

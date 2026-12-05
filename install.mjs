@@ -4,12 +4,13 @@
  *
  * 支持子命令：
  *   node install.mjs install        [--channel auto|stable|insiders] [--preset native|morandi|absolutely|meadow|claude-desktop-purewhite|vintage-deep] [--dark-preset onyx|claude-warm|forest-night] [--sync-user] [--with-launcher] [--no-service] [--target-dir <dir>]
- *   node install.mjs upgrade        [--check] [--dry-run] [--version <vX.Y.Z>] [--force] [--target-dir <dir>] [--manifest-url <url>]
+ *   node install.mjs upgrade        [--check] [--channel auto|stable|insiders] [--dry-run] [--version <vX.Y.Z>] [--force] [--target-dir <dir>] [--manifest-url <url>]
  *   node install.mjs relaunch       [--channel auto|stable|insiders] [--force] [--target-dir <dir>]
  *   node install.mjs download-fonts [--dir <download-dir>] [--all] [--force] [--super-ttc] [--mirror <cloudflare-r2|github-release|google-drive>] [--mirror-order <csv>]
  *   node install.mjs install-fonts  --auto-download [--dir <download-dir>] [--all] [--force] [--super-ttc] [--mirror <cloudflare-r2|github-release|google-drive>] [--mirror-order <csv>]
  *   node install.mjs install-fonts  --from <font-folder-or-zip-path>
  *   node install.mjs doctor         [--channel auto|stable|insiders] [--target-dir <dir>]
+ *   node install.mjs token-analytics [--port <port>] [--no-open] [--target-dir <dir>]
  *   node install.mjs verify         [--safe-mode] [--channel auto|stable|insiders] [--target-dir <dir>]
  *   node install.mjs rollback       [--target-dir <dir>]
  *   node install.mjs uninstall      [--target-dir <dir>]
@@ -24,7 +25,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { execFile, execSync, spawnSync } from 'node:child_process';
+import { execFile, execSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -304,7 +305,7 @@ function buildManifest(baseDir = __dirname) {
       bytes: stat.size
     };
   }
-  const targetVersion = '6.2.1';
+  const targetVersion = '6.3.3';
   const daemonSrc = fs.readFileSync(path.join(coreDir, 'daemon.mjs'), 'utf8');
   const escapedTargetVer = targetVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   if (!new RegExp(`-v${escapedTargetVer}(?:-en)?['"]`).test(daemonSrc)) {
@@ -316,6 +317,7 @@ function buildManifest(baseDir = __dirname) {
     platform: 'darwin',
     minNodeVersion: '22.0.0',
     minAntigravityVersion: '2.34.0',
+    minInsidersBuild: DEFAULT_MIN_INSIDERS_BUILD,
     fullMetricsNodeVersion: '22.13.0',
     bundledPlugins: BUNDLED_OFFICIAL_PLUGINS,
     distribution: {
@@ -488,11 +490,12 @@ function buildDistZip(baseDir = __dirname, { updateBundleOnly = false } = {}) {
     schemaVersion: 1,
     name: manifest.name,
     platform: 'darwin',
-    channel: 'stable',
+    channel: /-(?:alpha|beta|rc)/i.test(manifest.version) ? 'alpha' : 'stable',
     version: manifest.version,
     releasedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
     minNodeVersion: manifest.minNodeVersion || '22.0.0',
     minAntigravityVersion: manifest.minAntigravityVersion || '2.34.0',
+    ...(manifest.minInsidersBuild ? { minInsidersBuild: manifest.minInsidersBuild } : {}),
     changelog: extractChangelogHighlights(baseDir, manifest.version),
     coreUpdateBundle: {
       filename: updateInfo.filename,
@@ -597,24 +600,28 @@ function readHostVersionAndProcesses(channel = 'auto') {
   const allowStable = channel !== 'insiders';
   const allowInsiders = channel !== 'stable';
   let appVersion = null;
+  const channelVersions = { stable: null, insiders: null };
   let runningProcesses = [];
   let launcherInstalled = false;
 
-  const appCandidates =
-    channel === 'insiders'
-      ? ['/Applications/Antigravity - Insiders.app', path.join(home, 'Applications/Antigravity - Insiders.app')]
-      : ['/Applications/Antigravity.app', path.join(home, 'Applications/Antigravity.app'), '/Applications/Antigravity - Insiders.app'];
-  for (const appBundle of appCandidates) {
-    const infoPlist = path.join(appBundle, 'Contents', 'Info.plist');
-    if (!fs.existsSync(infoPlist)) continue;
-    try {
-      const xml = fs.readFileSync(infoPlist, 'utf8');
-      const m = xml.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/);
-      if (m && m[1]) {
-        appVersion = m[1].trim();
-        break;
-      }
-    } catch {}
+  const channelBundles = {
+    stable: ['/Applications/Antigravity.app', path.join(home, 'Applications/Antigravity.app')],
+    insiders: ['/Applications/Antigravity - Insiders.app', path.join(home, 'Applications/Antigravity - Insiders.app')]
+  };
+  for (const [ch, bundles] of Object.entries(channelBundles)) {
+    if ((ch === 'stable' && !allowStable) || (ch === 'insiders' && !allowInsiders)) continue;
+    for (const appBundle of bundles) {
+      const infoPlist = path.join(appBundle, 'Contents', 'Info.plist');
+      if (!fs.existsSync(infoPlist)) continue;
+      try {
+        const xml = fs.readFileSync(infoPlist, 'utf8');
+        const m = xml.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/);
+        if (m && m[1]) {
+          channelVersions[ch] = m[1].trim();
+          break;
+        }
+      } catch {}
+    }
   }
   const launcherApp =
     channel === 'insiders'
@@ -653,7 +660,16 @@ function readHostVersionAndProcesses(channel = 'auto') {
     }
   }
 
-  return { appVersion, runningProcesses, launcherInstalled };
+  if (channel === 'insiders') {
+    appVersion = channelVersions.insiders;
+  } else if (channel === 'stable') {
+    appVersion = channelVersions.stable;
+  } else {
+    const runningCh = runningProcesses.find((p) => channelVersions[p.channel])?.channel;
+    appVersion = (runningCh ? channelVersions[runningCh] : null) || channelVersions.stable || channelVersions.insiders || null;
+  }
+
+  return { appVersion, channelVersions, runningProcesses, launcherInstalled };
 }
 
 async function detectEnvironment(channel = 'auto') {
@@ -766,6 +782,7 @@ async function detectEnvironment(channel = 'auto') {
     channel,
     appExists: chInfo.appExists || insidersInfo.appExists || hostRuntime.runningProcesses.length > 0,
     appVersion: hostRuntime.appVersion,
+    channelVersions: hostRuntime.channelVersions,
     cdpStatus,
     launcherInstalled: hostRuntime.launcherInstalled,
     runningProcesses: hostRuntime.runningProcesses,
@@ -1195,9 +1212,9 @@ function ensureCdpLaunchers(channel = 'auto', options = {}) {
         '  <key>CFBundlePackageType</key>',
         '  <string>APPL</string>',
         '  <key>CFBundleShortVersionString</key>',
-        '  <string>6.2.1</string>',
+        '  <string>6.3.3</string>',
         '  <key>CFBundleVersion</key>',
-        '  <string>621</string>',
+        '  <string>633</string>',
         ...(iconBase ? ['  <key>CFBundleIconFile</key>', `  <string>${iconBase}</string>`] : []),
         '  <key>LSMinimumSystemVersion</key>',
         '  <string>12.0</string>',
@@ -1471,6 +1488,7 @@ async function runDoctor() {
       ...(sourceSync && !sourceSync.sameDirectory ? { sourceSync } : {})
     },
     officialPlugins: inspectBundledOfficialPlugins(targetDir),
+    contextUsageIndicator: inspectHostContextUsageIndicatorState(targetDir),
     update: buildDoctorUpdateSection(targetDir, env),
     liveWindow: live
   };
@@ -1661,6 +1679,189 @@ function resolveHostPluginsDir() {
   return path.join(os.homedir(), '.gemini', 'config', 'plugins');
 }
 
+function resolveHostConfigJsonPath() {
+  return path.join(os.homedir(), '.gemini', 'config', 'config.json');
+}
+
+function resolveRealPathSafe(filePath) {
+  try {
+    return fs.realpathSync(filePath);
+  } catch {
+    return filePath;
+  }
+}
+
+function hostConfigMarkerPath(targetDir) {
+  return targetDir ? path.join(targetDir, '.cache', 'host-config-changes.json') : null;
+}
+
+function inspectHostContextUsageIndicatorState(targetDir = null) {
+  const hostCfgPath = resolveHostConfigJsonPath();
+  const markerFile = hostConfigMarkerPath(targetDir);
+  let enabledByPatch = false;
+  if (markerFile && fs.existsSync(markerFile)) {
+    try {
+      const m = JSON.parse(fs.readFileSync(markerFile, 'utf8'));
+      enabledByPatch = Boolean(m?.contextUsageIndicatorEnabledByPatch);
+    } catch {}
+  }
+  if (!fs.existsSync(hostCfgPath)) {
+    return { path: hostCfgPath, exists: false, value: null, enabledByPatch };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(hostCfgPath, 'utf8').replace(/^\uFEFF/, ''));
+    const val = parsed?.userSettings?.contextUsageIndicatorEnabled;
+    return {
+      path: hostCfgPath,
+      exists: true,
+      value: typeof val === 'boolean' ? val : null,
+      enabledByPatch
+    };
+  } catch {
+    return { path: hostCfgPath, exists: true, value: 'invalid-json', enabledByPatch };
+  }
+}
+
+/**
+ * Antigravity 2.38.0+ defaults `userSettings.contextUsageIndicatorEnabled` to off
+ * when unset (`undefined`). For users who have NOT explicitly disabled it (`false`),
+ * enable the native bottom-right context & quota ring once by default so the official
+ * indicator works out of the box without any custom polling.
+ */
+function ensureHostContextUsageIndicatorDefault({ deployToHostConfig = true, enabled = true, configPath = null, targetDir = null } = {}) {
+  if (!deployToHostConfig) {
+    return { action: 'skipped-sandbox', path: null };
+  }
+  if (enabled === false) {
+    return { action: 'skipped-disabled-by-config', path: null };
+  }
+  const rawHostCfgPath = configPath || resolveHostConfigJsonPath();
+  if (!fs.existsSync(rawHostCfgPath)) {
+    return { action: 'skipped-missing-host-config', path: rawHostCfgPath };
+  }
+  // Resolve symlinks so atomic rename updates the real file instead of replacing a dotfiles symlink
+  const hostCfgPath = resolveRealPathSafe(rawHostCfgPath);
+  let raw;
+  let origMode = null;
+  try {
+    origMode = fs.statSync(hostCfgPath).mode & 0o777;
+    raw = fs.readFileSync(hostCfgPath, 'utf8');
+  } catch (err) {
+    return { action: 'error-read', path: hostCfgPath, error: String(err?.message || err) };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+  } catch {
+    return { action: 'skipped-invalid-json', path: hostCfgPath };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { action: 'skipped-invalid-json', path: hostCfgPath };
+  }
+  const currentVal = parsed.userSettings?.contextUsageIndicatorEnabled;
+  if (currentVal === true) {
+    return { action: 'already-enabled', path: hostCfgPath };
+  }
+  if (currentVal === false) {
+    // Strictly respect explicit user opt-out
+    return { action: 'preserved-user-disabled', path: hostCfgPath };
+  }
+  if (!parsed.userSettings || typeof parsed.userSettings !== 'object' || Array.isArray(parsed.userSettings)) {
+    parsed.userSettings = {};
+  }
+  parsed.userSettings.contextUsageIndicatorEnabled = true;
+  const tmpPath = `${hostCfgPath}.tmp-ag-${process.pid}-${Date.now()}`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(parsed, null, 2) + '\n', {
+      encoding: 'utf8',
+      mode: origMode || 0o600
+    });
+    fs.renameSync(tmpPath, hostCfgPath);
+    if (origMode) {
+      try {
+        fs.chmodSync(hostCfgPath, origMode);
+      } catch {}
+    }
+    const markerFile = hostConfigMarkerPath(targetDir);
+    if (markerFile) {
+      try {
+        fs.mkdirSync(path.dirname(markerFile), { recursive: true, mode: 0o700 });
+        try {
+          fs.chmodSync(path.dirname(markerFile), 0o700);
+        } catch {}
+        writePrivateFileSync(
+          markerFile,
+          JSON.stringify(
+            {
+              contextUsageIndicatorEnabledByPatch: true,
+              hostConfigPath: hostCfgPath,
+              appliedAt: new Date().toISOString()
+            },
+            null,
+            2
+          ) + '\n',
+          'utf8',
+          0o600
+        );
+      } catch {}
+    }
+    return { action: 'enabled-default', path: hostCfgPath };
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    return { action: 'error-write', path: hostCfgPath, error: String(err?.message || err) };
+  }
+}
+
+function rollbackHostContextUsageIndicatorDefault(targetDir, { configPath = null } = {}) {
+  const markerFile = hostConfigMarkerPath(targetDir);
+  if (!markerFile || !fs.existsSync(markerFile)) {
+    return { action: 'skipped-no-marker' };
+  }
+  let marker;
+  try {
+    marker = JSON.parse(fs.readFileSync(markerFile, 'utf8'));
+  } catch {
+    return { action: 'skipped-invalid-marker' };
+  }
+  if (!marker?.contextUsageIndicatorEnabledByPatch) {
+    return { action: 'skipped-not-owned' };
+  }
+  const rawHostCfgPath = configPath || marker.hostConfigPath || resolveHostConfigJsonPath();
+  if (!fs.existsSync(rawHostCfgPath)) {
+    return { action: 'skipped-missing-host-config' };
+  }
+  const hostCfgPath = resolveRealPathSafe(rawHostCfgPath);
+  try {
+    const origMode = fs.statSync(hostCfgPath).mode & 0o777;
+    const raw = fs.readFileSync(hostCfgPath, 'utf8');
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { action: 'skipped-invalid-json' };
+    }
+    // Only roll back if the key is still `true` (never touch explicit user `false`)
+    if (parsed.userSettings?.contextUsageIndicatorEnabled !== true) {
+      return { action: 'skipped-user-changed' };
+    }
+    delete parsed.userSettings.contextUsageIndicatorEnabled;
+    const tmpPath = `${hostCfgPath}.tmp-ag-rb-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(parsed, null, 2) + '\n', {
+      encoding: 'utf8',
+      mode: origMode || 0o600
+    });
+    fs.renameSync(tmpPath, hostCfgPath);
+    if (origMode) {
+      try {
+        fs.chmodSync(hostCfgPath, origMode);
+      } catch {}
+    }
+    return { action: 'rolled-back-default', path: hostCfgPath };
+  } catch (err) {
+    return { action: 'error-rollback', error: String(err?.message || err) };
+  }
+}
+
 function readPluginJsonSafe(pluginDir) {
   try {
     const p = path.join(pluginDir, 'plugin.json');
@@ -1770,6 +1971,63 @@ function inspectBundledOfficialPlugins(targetInstallDir) {
     };
   }
   return { hostPluginsDir: hostPluginsRoot, plugins: items };
+}
+
+function resolveTokenAnalyticsEntryPath(targetInstallDir = null) {
+  const candidates = [
+    path.join(resolveHostPluginsDir(), 'chuanban-token-analytics', 'sidecars', 'token_analytics', 'main.mjs'),
+    targetInstallDir
+      ? path.join(targetInstallDir, 'plugins', 'chuanban-token-analytics', 'sidecars', 'token_analytics', 'main.mjs')
+      : null,
+    path.join(__dirname, 'plugins', 'chuanban-token-analytics', 'sidecars', 'token_analytics', 'main.mjs')
+  ].filter(Boolean);
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return candidates[0];
+}
+
+async function runTokenAnalyticsStandalone() {
+  const targetDir = path.resolve(getArg('--target-dir', resolveDefaultTargetDir()));
+  const entryPath = resolveTokenAnalyticsEntryPath(targetDir);
+  if (!fs.existsSync(entryPath)) {
+    console.error(`[ERROR] Token Analytics Sidecar entry not found: ${entryPath}`);
+    console.error('Run `node install.mjs install` first to deploy official plugins.');
+    process.exit(1);
+  }
+  const portRaw = getArg('--port', '0');
+  const portNum = Number(portRaw);
+  const port = Number.isFinite(portNum) && portNum >= 0 && portNum <= 65535 ? Math.floor(portNum) : 0;
+  const openBrowser = !hasFlag('--no-open');
+  const args = ['--disable-warning=ExperimentalWarning', entryPath, '--standalone', '--port', String(port)];
+  if (openBrowser) args.push('--open');
+
+  console.log('[Token Analytics Standalone] Starting local browser dashboard (Ctrl+C to stop)...');
+  const child = spawn(process.execPath, args, {
+    stdio: 'inherit'
+  });
+  const forwardSignal = (sig) => {
+    try {
+      if (!child.killed) child.kill(sig);
+    } catch {}
+  };
+  process.on('SIGINT', forwardSignal);
+  process.on('SIGTERM', forwardSignal);
+  await new Promise((resolve) => {
+    child.on('exit', (code) => {
+      process.off('SIGINT', forwardSignal);
+      process.off('SIGTERM', forwardSignal);
+      process.exitCode = code ?? 0;
+      resolve();
+    });
+    child.on('error', (err) => {
+      process.off('SIGINT', forwardSignal);
+      process.off('SIGTERM', forwardSignal);
+      console.error('[ERROR] Failed to launch Token Analytics standalone server:', err?.message || err);
+      process.exitCode = 1;
+      resolve();
+    });
+  });
 }
 
 function sleepSync(ms) {
@@ -2231,6 +2489,11 @@ async function runInstall() {
     deployToHostConfig: !isCustomSandboxTarget,
     enableTokenSidecar: currentCfg.modules?.tokenAnalytics !== false
   });
+  const contextUsageIndicatorStatus = ensureHostContextUsageIndicatorDefault({
+    deployToHostConfig: !isCustomSandboxTarget,
+    enabled: currentCfg.modules?.autoEnableContextUsageIndicator !== false,
+    targetDir
+  });
 
   tightenPermissions(targetDir);
 
@@ -2283,11 +2546,91 @@ async function runInstall() {
     });
   }
 
-  const postEnv = isCustomSandboxTarget ? env : await detectEnvironment(currentCfg.channel);
-  const live = isCustomSandboxTarget ? { skipped: true, reason: 'custom-target-dir' } : await inspectLiveWindow(postEnv);
-  const fontsReport = buildFontReport(postEnv);
-  const needsCdpRelaunch =
+  let postEnv = isCustomSandboxTarget ? env : await detectEnvironment(currentCfg.channel);
+  let live = isCustomSandboxTarget ? { skipped: true, reason: 'custom-target-dir' } : await inspectLiveWindow(postEnv);
+  let autoRelaunchStatus = null;
+  let needsCdpRelaunch =
     !isCustomSandboxTarget && !live.reachable && postEnv.cdpStatus === 'missing_opt_in_flag';
+
+  if (
+    needsCdpRelaunch &&
+    !noService &&
+    !hasFlag('--skip-service-restart') &&
+    !hasFlag('--no-auto-relaunch') &&
+    currentCfg.enabled !== false &&
+    currentCfg.modules?.cdpAutoRelaunch !== false
+  ) {
+    const sessionCtx = detectAntigravityHostSessionContext();
+    const activeWals = hasRecentActiveConversationWal(currentCfg.channel, 15);
+    if (sessionCtx.isAgentToolCall) {
+      autoRelaunchStatus = {
+        performed: false,
+        deferred: true,
+        reason: 'running_inside_antigravity_agent_turn'
+      };
+    } else if (activeWals.length > 0) {
+      autoRelaunchStatus = {
+        performed: false,
+        deferred: true,
+        reason: 'active_conversation_wal_detected',
+        activeWals
+      };
+    } else if (sessionCtx.isDescendantOfHost) {
+      try {
+        const relaunchScript = path.join(targetDir, 'install.mjs');
+        const child = spawn(
+          process.execPath,
+          [
+            '--disable-warning=ExperimentalWarning',
+            relaunchScript,
+            'relaunch',
+            '--channel',
+            currentCfg.channel || 'auto',
+            '--target-dir',
+            targetDir,
+            '--delay-ms',
+            '1200'
+          ],
+          {
+            cwd: os.homedir(),
+            detached: true,
+            stdio: 'ignore'
+          }
+        );
+        child.unref();
+        autoRelaunchStatus = {
+          performed: 'scheduled-detached',
+          delayMs: 1200,
+          pid: child.pid || null,
+          reason: 'integrated_terminal_handoff'
+        };
+        needsCdpRelaunch = false;
+      } catch (err) {
+        autoRelaunchStatus = {
+          performed: false,
+          error: String(err?.message || err)
+        };
+      }
+    } else {
+      const relRes = await executeClientRelaunchCore({
+        channel: currentCfg.channel,
+        targetDir,
+        force: false,
+        reason: 'install-auto-takeover'
+      });
+      autoRelaunchStatus = {
+        performed: Boolean(relRes.ok),
+        stoppedPids: relRes.stoppedPids || [],
+        proxySource: relRes.proxySource || 'none',
+        reason: relRes.ok ? 'external_terminal_auto_takeover' : relRes.reason || 'relaunch_incomplete'
+      };
+      postEnv = await detectEnvironment(currentCfg.channel);
+      live = relRes.live?.reachable ? relRes.live : await inspectLiveWindow(postEnv);
+      needsCdpRelaunch = !live.reachable && postEnv.cdpStatus === 'missing_opt_in_flag';
+    }
+  }
+
+  const fontsReport = buildFontReport(postEnv);
   const warnings = [];
   if (!fontsReport.allRequiredInstalled) {
     warnings.push(
@@ -2306,7 +2649,9 @@ async function runInstall() {
         argvStatus,
         launcherStatus,
         officialPluginsStatus,
+        contextUsageIndicatorStatus,
         serviceInfo,
+        autoRelaunch: autoRelaunchStatus,
         fonts: fontsReport,
         warnings,
         config: currentCfg,
@@ -2680,28 +3025,75 @@ function buildRelaunchPlan(cmdLine, targetMeta = {}) {
   return { args, env, preservedProxyArgs, proxySource };
 }
 
-async function runRelaunch() {
-  const channel = getArg('--channel', 'auto');
-  const force = hasFlag('--force');
-  const targetDir = path.resolve(getArg('--target-dir', resolveDefaultTargetDir()));
+function detectAntigravityHostSessionContext() {
+  const isAgentToolCall = Boolean(
+    process.env.ANTIGRAVITY_SOURCE_METADATA ||
+      process.env.ANTIGRAVITY_AGENT ||
+      process.env.ANTIGRAVITY_CONVERSATION_ID ||
+      process.env.AG_FORCE_INSIDE_AGENT_TEST === '1'
+  );
+  if (process.env.AG_FORCE_EXTERNAL_TERMINAL_TEST === '1') {
+    return { isAgentToolCall: false, isDescendantOfHost: false };
+  }
+  if (isAgentToolCall) {
+    return { isAgentToolCall: true, isDescendantOfHost: true };
+  }
+  if (
+    /^antigravity$/i.test(String(process.env.TERM_PROGRAM || '').trim()) ||
+    Boolean(process.env.ANTIGRAVITY_IPC_HOOK || process.env.VSCODE_IPC_HOOK_CLI)
+  ) {
+    return { isAgentToolCall: false, isDescendantOfHost: true };
+  }
+
+  let curPid = Number(process.ppid) || 0;
+  if (curPid <= 1) return { isAgentToolCall: false, isDescendantOfHost: false };
+
+  try {
+    const ps = spawnSync('ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 2000 });
+    if (ps.status === 0 && ps.stdout) {
+      const table = new Map();
+      for (const line of String(ps.stdout).split(/\r?\n/)) {
+        const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
+        if (m) {
+          table.set(Number(m[1]), { ppid: Number(m[2]), cmd: m[3] });
+        }
+      }
+      for (let hop = 0; hop < 16 && curPid > 1; hop++) {
+        const row = table.get(curPid);
+        if (!row) break;
+        if (/Antigravity(?:\s-\sInsiders)?\.app\/|\/antigravity(?:-insiders)?(?:\s|$)|\/Resources\/bin\/language_server/i.test(row.cmd)) {
+          return { isAgentToolCall: false, isDescendantOfHost: true };
+        }
+        if (row.ppid === curPid) break;
+        curPid = row.ppid;
+      }
+    }
+  } catch {}
+  return { isAgentToolCall: false, isDescendantOfHost: false };
+}
+
+async function executeClientRelaunchCore({
+  channel = 'auto',
+  targetDir = resolveDefaultTargetDir(),
+  force = false,
+  delayMs = 0,
+  reason = 'manual-cli-relaunch'
+} = {}) {
   const daemonPath = path.join(targetDir, 'core', 'daemon.mjs');
+  if (delayMs > 0) {
+    sleepSync(Math.min(10000, delayMs));
+  }
 
   if (!force) {
     const activeWals = hasRecentActiveConversationWal(channel, 15);
     if (activeWals.length > 0) {
-      console.error(
-        JSON.stringify(
-          {
-            ok: false,
-            reason: 'active_conversation_detected',
-            activeWals,
-            hint: 'An Agent conversation updated its WAL within the last 15s. Wait until the turn finishes, or pass --force to relaunch anyway.'
-          },
-          null,
-          2
-        )
-      );
-      process.exit(2);
+      return {
+        ok: false,
+        exitCode: 2,
+        reason: 'active_conversation_detected',
+        activeWals,
+        hint: 'An Agent conversation updated its WAL within the last 15s. Wait until the turn finishes, or pass --force to relaunch anyway.'
+      };
     }
   }
 
@@ -2727,7 +3119,8 @@ async function runRelaunch() {
       lastRelaunchAtMs: relaunchNowMs,
       lastOldPid: procsToStop[0]?.pid || 0,
       cdpConfirmedAtMs: 0,
-      reason: 'manual-cli-relaunch'
+      unconfirmedStreak: 0,
+      reason
     };
     writePrivateFileSync(
       guardFile,
@@ -2735,7 +3128,7 @@ async function runRelaunch() {
         {
           lastRelaunchAtMs: relaunchNowMs,
           lastChannel: targetCh,
-          reason: 'manual-cli-relaunch',
+          reason,
           handledPids: Array.from(new Set([...prevHandled.slice(-15), ...procsToStop.map((p) => p.pid)])),
           byChannel: prevByChannel
         },
@@ -2791,8 +3184,7 @@ async function runRelaunch() {
       timeout: 5000
     });
   } else {
-    console.error(JSON.stringify({ ok: false, reason: 'app_not_found', appPath: launchTarget.appPath || null }, null, 2));
-    process.exit(1);
+    return { ok: false, exitCode: 1, reason: 'app_not_found', appPath: launchTarget.appPath || null };
   }
 
   let live = { reachable: false };
@@ -2811,24 +3203,40 @@ async function runRelaunch() {
   }
 
   const ok = Boolean(live.reachable && live.state?.hasStyle);
-  console.log(
-    JSON.stringify(
-      {
-        ok,
-        stoppedPids: procsToStop.map((p) => p.pid),
-        proxySource: relaunchPlan.proxySource,
-        preservedProxyArgs: relaunchPlan.preservedProxyArgs.map(redactProxyCredentials),
-        version: live.state?.version || null,
-        themeStyle: Boolean(live.state?.hasStyle),
-        dictCount: live.state?.dictCount || 0,
-        pillMounted: Boolean(live.state?.pillMounted),
-        live
-      },
-      null,
-      2
-    )
-  );
-  if (!ok) process.exit(1);
+  return {
+    ok,
+    exitCode: ok ? 0 : 1,
+    stoppedPids: procsToStop.map((p) => p.pid),
+    proxySource: relaunchPlan.proxySource,
+    preservedProxyArgs: relaunchPlan.preservedProxyArgs.map(redactProxyCredentials),
+    version: live.state?.version || null,
+    themeStyle: Boolean(live.state?.hasStyle),
+    dictCount: live.state?.dictCount || 0,
+    pillMounted: Boolean(live.state?.pillMounted),
+    live
+  };
+}
+
+async function runRelaunch() {
+  const channel = getArg('--channel', 'auto');
+  const force = hasFlag('--force');
+  const delayMs = Math.max(0, parseInt(getArg('--delay-ms', '0'), 10) || 0);
+  const targetDir = path.resolve(getArg('--target-dir', resolveDefaultTargetDir()));
+  const res = await executeClientRelaunchCore({
+    channel,
+    targetDir,
+    force,
+    delayMs,
+    reason: 'manual-cli-relaunch'
+  });
+  if (!res.ok && (res.reason === 'active_conversation_detected' || res.reason === 'app_not_found')) {
+    const { exitCode, ...payload } = res;
+    console.error(JSON.stringify(payload, null, 2));
+    process.exit(exitCode || 1);
+  }
+  const { exitCode, ...payload } = res;
+  console.log(JSON.stringify(payload, null, 2));
+  if (!res.ok) process.exit(exitCode || 1);
 }
 
 async function runVerify() {
@@ -3032,6 +3440,91 @@ function semverSatisfiesMin(currentVer, minVer) {
   return compareSemverTuples(cur, min) >= 0;
 }
 
+const INSIDERS_TIMESTAMP_VER_RE = /^1\.0\.(20\d{12})(?:\.\d+)?(?:[-+].*)?$/;
+const DEFAULT_MIN_INSIDERS_BUILD = '20261101000000';
+
+function normalizeInsidersBuildFloor(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  return /^\d{14}$/.test(s) ? s : null;
+}
+
+function isHostAppVersionCompatible(hostVer, minVer, minInsidersBuild = null, channel = null) {
+  if (!minVer || !hostVer) return true;
+  const raw = String(hostVer).trim();
+  if (!raw) return true;
+  const insidersMatch = raw.match(INSIDERS_TIMESTAMP_VER_RE);
+  if (insidersMatch) {
+    const floor = normalizeInsidersBuildFloor(minInsidersBuild) || DEFAULT_MIN_INSIDERS_BUILD;
+    return insidersMatch[1] >= floor;
+  }
+  // Fail-open for unrecognized non-semver Insiders version schemes instead of comparing against Stable semver floor
+  if (channel === 'insiders' && !/^(?:[2-9]|\d{2,})\.\d+/.test(raw)) {
+    return true;
+  }
+  return semverSatisfiesMin(raw, minVer);
+}
+
+function evaluateHostAppCompatibility({
+  channel = 'auto',
+  channelVersions = null,
+  activeChannels = [],
+  fallbackVersion = null,
+  minAntigravityVersion = null,
+  minInsidersBuild = null
+} = {}) {
+  const normChannel = channel === 'stable' || channel === 'insiders' ? channel : 'auto';
+  const versions = channelVersions && typeof channelVersions === 'object' ? channelVersions : {};
+  const checkSingle = (ch, ver) => ({
+    channel: ch,
+    version: ver || null,
+    compatible: isHostAppVersionCompatible(ver, minAntigravityVersion, minInsidersBuild, ch)
+  });
+
+  if (normChannel === 'stable' || normChannel === 'insiders') {
+    const explicitVer = versions[normChannel] || null;
+    if (explicitVer) return checkSingle(normChannel, explicitVer);
+    const hasProbe = Object.prototype.hasOwnProperty.call(versions, normChannel);
+    return checkSingle(normChannel, hasProbe ? null : fallbackVersion);
+  }
+
+  const installed = ['stable', 'insiders'].filter((ch) => Boolean(versions[ch]));
+  if (installed.length === 0) {
+    return checkSingle('auto', fallbackVersion);
+  }
+  const activeSet = new Set(Array.isArray(activeChannels) ? activeChannels : []);
+  const running = installed.filter((ch) => activeSet.has(ch));
+  const targetChannels = running.length > 0 ? running : installed;
+  const checks = targetChannels.map((ch) => checkSingle(ch, versions[ch]));
+  // Shared core/ must be safe for all targeted channels (all running channels, or all installed channels when idle)
+  return checks.find((c) => !c.compatible) || checks[0];
+}
+
+function formatHostIncompatibleError(version, minAntigravityVersion, minInsidersBuild = null, targetVersion = null) {
+  const raw = String(version || '').trim();
+  const suffix = targetVersion ? ` for v${targetVersion}` : '';
+  if (INSIDERS_TIMESTAMP_VER_RE.test(raw)) {
+    const floor = normalizeInsidersBuildFloor(minInsidersBuild) || DEFAULT_MIN_INSIDERS_BUILD;
+    return `Antigravity Insiders build >= ${floor} required${suffix} (current: ${raw})`;
+  }
+  return `Antigravity >= ${minAntigravityVersion} required${suffix} (current: ${raw || 'unknown'})`;
+}
+
+function resolveEffectiveUpdateChannel(targetDir) {
+  const explicit = getArg('--channel', null);
+  if (explicit === 'stable' || explicit === 'insiders' || explicit === 'auto') return explicit;
+  try {
+    const cfgPath = path.join(targetDir, 'user', 'config.json');
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, ''));
+      if (cfg?.channel === 'stable' || cfg?.channel === 'insiders' || cfg?.channel === 'auto') {
+        return cfg.channel;
+      }
+    }
+  } catch {}
+  return 'auto';
+}
+
 function buildDoctorUpdateSection(targetDir, env = null) {
   const manifest = readInstalledCoreManifest(targetDir);
   const current = manifest?.version ? String(manifest.version) : null;
@@ -3052,11 +3545,20 @@ function buildDoctorUpdateSection(targetDir, env = null) {
     typeof cache?.minAntigravityVersion === 'string' && cache.minAntigravityVersion.trim()
       ? cache.minAntigravityVersion.trim()
       : null;
+  const minInsidersBuild = normalizeInsidersBuildFloor(cache?.minInsidersBuild);
   const minNodeVersion =
     typeof cache?.minNodeVersion === 'string' && cache.minNodeVersion.trim() ? cache.minNodeVersion.trim() : null;
-  const hostAppVersion = env?.appVersion || cache?.hostAppVersion || null;
+  const hostEval = evaluateHostAppCompatibility({
+    channel: env?.channel || resolveEffectiveUpdateChannel(targetDir),
+    channelVersions: env?.channelVersions || null,
+    activeChannels: Array.isArray(env?.runningProcesses) ? env.runningProcesses.map((p) => p.channel) : [],
+    fallbackVersion: env?.appVersion || cache?.hostAppVersion || null,
+    minAntigravityVersion,
+    minInsidersBuild
+  });
+  const hostAppVersion = hostEval.version;
   const newer = Boolean(latest && current && isUpdateAvailableVersion(current, latest));
-  const hostCompatible = !minAntigravityVersion || !hostAppVersion || semverSatisfiesMin(hostAppVersion, minAntigravityVersion);
+  const hostCompatible = hostEval.compatible;
   const nodeCompatible = !minNodeVersion || semverSatisfiesMin(process.versions.node, minNodeVersion);
   const available = Boolean(newer && hostCompatible && nodeCompatible);
   const dismissed = Boolean(available && dismissedVersion && dismissedVersion === latest);
@@ -3068,6 +3570,7 @@ function buildDoctorUpdateSection(targetDir, env = null) {
     incompatibleHost: Boolean(newer && !hostCompatible),
     incompatibleNode: Boolean(newer && !nodeCompatible),
     minAntigravityVersion,
+    ...(minInsidersBuild ? { minInsidersBuild } : {}),
     minNodeVersion,
     hostAppVersion,
     dismissed,
@@ -3667,15 +4170,27 @@ async function runUpgrade() {
     typeof remoteManifest.minAntigravityVersion === 'string' && remoteManifest.minAntigravityVersion.trim()
       ? remoteManifest.minAntigravityVersion.trim()
       : null;
+  const requiredMinInsidersBuild = normalizeInsidersBuildFloor(remoteManifest.minInsidersBuild);
   const requiredMinNodeVersion =
     typeof remoteManifest.minNodeVersion === 'string' && remoteManifest.minNodeVersion.trim()
       ? remoteManifest.minNodeVersion.trim()
       : '22.0.0';
 
-  const hostEnv = requiredMinAgVersion || !checkOnly ? await detectEnvironment('auto') : null;
-  const hostAppVersion = hostEnv?.appVersion || null;
-  const hostVersionCompatible =
-    !requiredMinAgVersion || !hostAppVersion || semverSatisfiesMin(hostAppVersion, requiredMinAgVersion);
+  const effectiveChannel = resolveEffectiveUpdateChannel(targetDir);
+  const hostEnv = requiredMinAgVersion || !checkOnly ? await detectEnvironment(effectiveChannel) : null;
+  const activeHostChannels = Array.isArray(hostEnv?.runningProcesses)
+    ? hostEnv.runningProcesses.map((p) => p.channel)
+    : [];
+  const hostEval = evaluateHostAppCompatibility({
+    channel: effectiveChannel,
+    channelVersions: hostEnv?.channelVersions || null,
+    activeChannels: activeHostChannels,
+    fallbackVersion: hostEnv?.appVersion || null,
+    minAntigravityVersion: requiredMinAgVersion,
+    minInsidersBuild: requiredMinInsidersBuild
+  });
+  const hostAppVersion = hostEval.version;
+  const hostVersionCompatible = hostEval.compatible;
   const nodeVersionCompatible = semverSatisfiesMin(process.versions.node, requiredMinNodeVersion);
   const incompatibleHost = Boolean(semverNewer && !hostVersionCompatible);
   const incompatibleNode = Boolean(semverNewer && !nodeVersionCompatible);
@@ -3693,6 +4208,7 @@ async function runUpgrade() {
     latestVersion: toVersion,
     updateAvailable,
     minAntigravityVersion: requiredMinAgVersion,
+    ...(requiredMinInsidersBuild ? { minInsidersBuild: requiredMinInsidersBuild } : {}),
     minNodeVersion: requiredMinNodeVersion,
     hostAppVersion,
     incompatibleHost,
@@ -3711,6 +4227,7 @@ async function runUpgrade() {
           ok: true,
           checkOnly: true,
           targetDir,
+          channel: effectiveChannel,
           currentVersion: fromVersion,
           latestVersion: toVersion,
           updateAvailable,
@@ -3718,6 +4235,7 @@ async function runUpgrade() {
           incompatibleNode,
           hostAppVersion,
           minAntigravityVersion: requiredMinAgVersion,
+          ...(requiredMinInsidersBuild ? { minInsidersBuild: requiredMinInsidersBuild } : {}),
           minNodeVersion: requiredMinNodeVersion,
           upgraded: false,
           source: remote.source,
@@ -3741,7 +4259,8 @@ async function runUpgrade() {
           latestVersion: toVersion,
           hostAppVersion,
           minAntigravityVersion: requiredMinAgVersion,
-          error: `Antigravity >= ${requiredMinAgVersion} required for v${toVersion} (current: ${hostAppVersion})`
+          ...(requiredMinInsidersBuild ? { minInsidersBuild: requiredMinInsidersBuild } : {}),
+          error: formatHostIncompatibleError(hostAppVersion, requiredMinAgVersion, requiredMinInsidersBuild, toVersion)
         },
         null,
         2
@@ -4065,16 +4584,32 @@ async function runUpgrade() {
       typeof stagedManifest.minAntigravityVersion === 'string' && stagedManifest.minAntigravityVersion.trim()
         ? stagedManifest.minAntigravityVersion.trim()
         : requiredMinAgVersion;
-    if (stagedMinAgVersion && hostAppVersion && !semverSatisfiesMin(hostAppVersion, stagedMinAgVersion) && !force) {
+    const stagedMinInsidersBuild =
+      normalizeInsidersBuildFloor(stagedManifest.minInsidersBuild) || requiredMinInsidersBuild;
+    const stagedHostEval = evaluateHostAppCompatibility({
+      channel: effectiveChannel,
+      channelVersions: hostEnv?.channelVersions || null,
+      activeChannels: activeHostChannels,
+      fallbackVersion: hostAppVersion,
+      minAntigravityVersion: stagedMinAgVersion,
+      minInsidersBuild: stagedMinInsidersBuild
+    });
+    if (!stagedHostEval.compatible && !force) {
       cleanupStaging();
       console.error(
         JSON.stringify(
           {
             ok: false,
             step: 'antigravity_version',
-            hostAppVersion,
+            hostAppVersion: stagedHostEval.version,
             minAntigravityVersion: stagedMinAgVersion,
-            error: `Antigravity >= ${stagedMinAgVersion} required for v${toVersion} (current: ${hostAppVersion})`
+            ...(stagedMinInsidersBuild ? { minInsidersBuild: stagedMinInsidersBuild } : {}),
+            error: formatHostIncompatibleError(
+              stagedHostEval.version,
+              stagedMinAgVersion,
+              stagedMinInsidersBuild,
+              toVersion
+            )
           },
           null,
           2
@@ -4227,6 +4762,7 @@ async function runUpgrade() {
       latestVersion: toVersion,
       updateAvailable: false,
       minAntigravityVersion: stagedMinAgVersion || null,
+      ...(stagedMinInsidersBuild ? { minInsidersBuild: stagedMinInsidersBuild } : {}),
       minNodeVersion: stagedManifest.minNodeVersion || requiredMinNodeVersion || null,
       hostAppVersion,
       incompatibleHost: false,
@@ -4874,6 +5410,7 @@ async function runUninstall() {
   stopRunningDaemonProcesses();
   removeCdpLaunchers();
   removeBundledOfficialPlugins();
+  rollbackHostContextUsageIndicatorDefault(targetDir);
   try {
     const cacheDir = path.join(targetDir, '.cache');
     if (fs.existsSync(cacheDir)) fs.rmSync(cacheDir, { recursive: true, force: true });
@@ -4926,6 +5463,10 @@ switch (subcommand) {
     assertMacOS();
     await runDoctor();
     break;
+  case 'token-analytics':
+    assertMacOS();
+    await runTokenAnalyticsStandalone();
+    break;
   case 'install':
     assertMacOS();
     await runInstall();
@@ -4960,17 +5501,18 @@ switch (subcommand) {
     break;
   default:
     console.log(`Usage (macOS only):
-  node install.mjs install        [--channel auto|stable|insiders] [--preset native|morandi|absolutely|meadow|claude-desktop-purewhite|vintage-deep] [--dark-preset onyx|claude-warm|forest-night] [--sync-user] [--with-launcher] [--no-service]
-  node install.mjs upgrade        [--check] [--dry-run] [--version <vX.Y.Z>] [--force] [--manifest-url <url>]
-  node install.mjs relaunch       [--channel auto|stable|insiders] [--force]
-  node install.mjs download-fonts [--dir <download-dir>] [--all] [--force] [--super-ttc] [--mirror <cloudflare-r2|github-release|google-drive>] [--mirror-order <csv>]
-  node install.mjs install-fonts  --auto-download [--dir <download-dir>] [--all] [--force] [--super-ttc] [--mirror <cloudflare-r2|github-release|google-drive>] [--mirror-order <csv>]
-  node install.mjs install-fonts  --from <font-folder-or-zip-path>
-  node install.mjs doctor         [--channel auto|stable|insiders]
-  node install.mjs verify         [--safe-mode] [--channel auto|stable|insiders]
+  node install.mjs install         [--channel auto|stable|insiders] [--preset native|morandi|absolutely|meadow|claude-desktop-purewhite|vintage-deep] [--dark-preset onyx|claude-warm|forest-night] [--sync-user] [--with-launcher] [--no-service] [--no-auto-relaunch]
+  node install.mjs upgrade         [--check] [--channel auto|stable|insiders] [--dry-run] [--version <vX.Y.Z>] [--force] [--manifest-url <url>]
+  node install.mjs relaunch        [--channel auto|stable|insiders] [--force]
+  node install.mjs download-fonts  [--dir <download-dir>] [--all] [--force] [--super-ttc] [--mirror <cloudflare-r2|github-release|google-drive>] [--mirror-order <csv>]
+  node install.mjs install-fonts   --auto-download [--dir <download-dir>] [--all] [--force] [--super-ttc] [--mirror <cloudflare-r2|github-release|google-drive>] [--mirror-order <csv>]
+  node install.mjs install-fonts   --from <font-folder-or-zip-path>
+  node install.mjs doctor          [--channel auto|stable|insiders]
+  node install.mjs token-analytics [--port <port>] [--no-open]
+  node install.mjs verify          [--safe-mode] [--channel auto|stable|insiders]
   node install.mjs rollback
   node install.mjs uninstall
   node install.mjs build-manifest
-  node install.mjs pack           [--update-bundle]`);
+  node install.mjs pack            [--update-bundle]`);
     break;
 }

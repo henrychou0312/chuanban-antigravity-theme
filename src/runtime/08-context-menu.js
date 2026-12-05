@@ -67,6 +67,10 @@
       let typedSearchAt = 0;
       let retriedCloseAt = 0;
       let navigatedGlobalAt = 0;
+      let closedStaleTabAt = 0;
+
+      const isStaleLegacyRootTabId = (idLike) =>
+        /(?:chuanban-token-analytics|token_analytics).*__\/$/i.test(String(idLike || '').trim());
 
       const stepOpen = () => {
         taAuxTimer = 0;
@@ -140,14 +144,31 @@
 
         if (panelOpen && strip && isOnScreenEl(strip)) {
           const activeId = String(strip.getAttribute('data-active-tab-id') || '').toLowerCase();
-          if (activeId.includes('token_analytics') || activeId.includes('chuanban-token-analytics')) {
+          if (
+            (activeId.includes('token_analytics') || activeId.includes('chuanban-token-analytics')) &&
+            !isStaleLegacyRootTabId(activeId)
+          ) {
             return;
           }
           const tabs = strip.querySelectorAll('[data-tab-id]');
           for (let i = 0; i < tabs.length; i++) {
             const tabEl = tabs[i];
             if (!isOnScreenEl(tabEl)) continue;
-            if (isTokenAnalyticsMatch(tabEl.getAttribute('data-tab-id'), tabEl.textContent)) {
+            const rawTabId = tabEl.getAttribute('data-tab-id');
+            if (isStaleLegacyRootTabId(rawTabId)) {
+              if (now - closedStaleTabAt > 600) {
+                closedStaleTabAt = now;
+                const tabRoot = tabEl.closest('[data-tab-id]') || tabEl;
+                const staleCloseBtn = tabRoot.querySelector(
+                  'button[aria-label*="Close"], button[aria-label*="关闭"], button[data-testid*="close"]'
+                );
+                if (staleCloseBtn && isOnScreenEl(staleCloseBtn)) {
+                  staleCloseBtn.click();
+                }
+              }
+              continue;
+            }
+            if (isTokenAnalyticsMatch(rawTabId, tabEl.textContent)) {
               (tabEl.closest('button, [role="tab"]') || tabEl).click();
               return;
             }
@@ -269,7 +290,7 @@
         btn.removeAttribute('aria-current');
         btn.setAttribute('type', 'button');
         btn.setAttribute('data-ag-i18n-ignore', '1');
-        btn.style.cssText = 'margin-top:4px;opacity:0.92;';
+        btn.style.cssText = 'margin-top:4px;opacity:0.95;display:inline-flex;align-items:center;gap:6px;';
         btn.addEventListener('click', (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
@@ -277,13 +298,25 @@
         });
         navContainer.appendChild(btn);
       }
-      if (btn.textContent !== labelText) {
-        btn.textContent = labelText;
+      if (btn.getAttribute('data-ag-label') !== labelText) {
+        btn.setAttribute('data-ag-label', labelText);
+        btn.innerHTML =
+          '<svg width="15" height="15" viewBox="0 0 64 64" fill="none" aria-hidden="true" style="flex-shrink:0;border-radius:3.5px;">' +
+          '<rect x="4" y="4" width="56" height="56" rx="14" fill="#14202B"/>' +
+          '<rect x="4.75" y="4.75" width="54.5" height="54.5" rx="13.25" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5"/>' +
+          '<rect x="13" y="34" width="9.5" height="17" rx="3" fill="#38BDF8"/>' +
+          '<rect x="27.25" y="25" width="9.5" height="26" rx="3" fill="#34D399"/>' +
+          '<rect x="41.5" y="18" width="9.5" height="33" rx="3" fill="#FB923C"/>' +
+          '<path d="M16.5 26.5L29.5 18.5L45.5 12" stroke="#FDE047" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<circle cx="45.5" cy="12" r="3.4" fill="#FEF08A"/>' +
+          '</svg>' +
+          `<span class="truncate">${labelText}</span>`;
       }
     };
 
     const settingsNavTimer = setInterval(() => {
-      if (!document.hidden && document.querySelector('[role="dialog"]:not([data-closed]):not([hidden])')) {
+      if (document.hidden) return;
+      if (document.querySelector('[role="dialog"]:not([data-closed]):not([hidden])')) {
         ensureSettingsTokenSidecarNavBtn();
       }
     }, 450);
@@ -1140,6 +1173,28 @@
         }
       }
 
+      async function copySelectionWithNativeFallback(selectedText, selectedRange) {
+        if (!selectedText) return false;
+        try {
+          const ae = document.activeElement;
+          if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) {
+            ae.blur();
+          }
+          const sel = window.getSelection ? window.getSelection() : null;
+          if (sel && selectedRange) {
+            const curText = sel.rangeCount > 0 ? sel.toString() : '';
+            if (!curText) {
+              sel.removeAllRanges();
+              sel.addRange(selectedRange.cloneRange());
+            }
+          }
+          if (document.execCommand('copy')) {
+            return true;
+          }
+        } catch (e) {}
+        return copyText(selectedText);
+      }
+
       async function performPaste(snap) {
         if (snap.readOnly) return;
         restoreEditableSelection(snap);
@@ -1678,7 +1733,7 @@
         const linkRaw = target.closest('a[href]');
         const linkEl = linkRaw && /^(https?:|mailto:)/i.test(linkRaw.href || '') ? linkRaw : null;
         const imgTarget = resolveChatImageTarget(target);
-        const { text: selectedText } = getSelectionInside(null);
+        const { text: selectedText, range: selectedRange } = getSelectionInside(null);
 
         if (!linkEl && !imgTarget && !selectedText && target.closest('video, audio, canvas, button, [role="button"], summary, select')) {
           return;
@@ -1711,7 +1766,7 @@
                 label: t.copySelection,
                 icon: 'copy',
                 kbd: `${MOD}C`,
-                onSelect: () => copyText(selectedText)
+                onSelect: () => copySelectionWithNativeFallback(selectedText, selectedRange)
               }
             );
           } else if (linkText && linkText !== href) {
@@ -1733,7 +1788,7 @@
                 label: t.copySelection,
                 icon: 'copy',
                 kbd: `${MOD}C`,
-                onSelect: () => copyText(selectedText)
+                onSelect: () => copySelectionWithNativeFallback(selectedText, selectedRange)
               }
             );
           }
@@ -1743,7 +1798,7 @@
             icon: 'copy',
             kbd: `${MOD}C`,
             disabled: !selectedText,
-            onSelect: () => copyText(selectedText)
+            onSelect: () => copySelectionWithNativeFallback(selectedText, selectedRange)
           });
 
           const preEl = target.closest('pre');

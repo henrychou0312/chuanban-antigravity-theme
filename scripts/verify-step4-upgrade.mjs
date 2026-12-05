@@ -28,6 +28,7 @@ const distLatestPath = path.join(REPO_ROOT, "dist", "latest.json");
 assert.ok(fs.existsSync(distLatestPath), "dist/latest.json missing — run `node install.mjs pack` first");
 const rawLatest = JSON.parse(fs.readFileSync(distLatestPath, "utf8"));
 assert.equal(rawLatest.platform, "darwin", "dist/latest.json platform must be darwin");
+assert.match(rawLatest.minInsidersBuild || "", /^\d{14}$/, "dist/latest.json must declare 14-digit minInsidersBuild");
 const targetVer = rawLatest.version;
 const updateZipName = rawLatest.coreUpdateBundle.filename;
 const distUpdateZipPath = path.join(REPO_ROOT, "dist", updateZipName);
@@ -64,12 +65,14 @@ for (const required of [
   "plugins/chuanban-antigravity-themes/plugin.json",
   "plugins/chuanban-antigravity-themes/themes/meadow-light.json",
   "plugins/chuanban-token-analytics/plugin.json",
+  "plugins/chuanban-token-analytics/assets/logo.svg",
   "plugins/chuanban-token-analytics/sidecars/token_analytics/sidecar.json",
+  "plugins/chuanban-token-analytics/sidecars/token_analytics/quota_cli.mjs",
 ]) {
   assert.ok(zipList.includes(required), `Missing required entry in ${updateZipName}: ${required}`);
 }
 console.log(
-  `✓ Step 4.0 passed: dist/latest.json (darwin, fork-only mirror) & ${updateZipName} (${updateZipBuf.length}B, ${zipList.length} entries incl. plugins/*) verified.`
+  `✓ Step 4.0 passed: dist/latest.json (darwin, minInsidersBuild=${rawLatest.minInsidersBuild}, fork-only mirror) & ${updateZipName} (${updateZipBuf.length}B, ${zipList.length} entries incl. plugins/*) verified.`
 );
 
 if (process.platform !== "darwin") {
