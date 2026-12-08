@@ -219,7 +219,14 @@ function runAgyUsageSubprocess() {
         if (err) {
           const stderrStr = String(stderr || "").trim();
           const stdoutStr = String(stdout || "").trim();
-          const outputLower = `${stderrStr} ${stdoutStr}`.toLowerCase();
+          let stdoutIsJson = false;
+          if (stdoutStr.startsWith("{") && stdoutStr.endsWith("}")) {
+            try {
+              const p = JSON.parse(stdoutStr);
+              if (p && typeof p === "object") stdoutIsJson = true;
+            } catch {}
+          }
+          const outputLower = (stdoutIsJson ? stderrStr : `${stderrStr} ${stdoutStr}`).toLowerCase();
           const combinedLower = `${err.message || ""} ${outputLower}`.toLowerCase();
 
           if (err.code === "ENOENT") {
@@ -232,6 +239,10 @@ function runAgyUsageSubprocess() {
           if (
             outputLower.includes("unknown command") ||
             outputLower.includes("unknown subcommand") ||
+            outputLower.includes("unrecognized subcommand") ||
+            outputLower.includes("unrecognized option") ||
+            outputLower.includes("unknown flag") ||
+            outputLower.includes("unexpected argument") ||
             outputLower.includes("flag provided but not defined")
           ) {
             return reject(

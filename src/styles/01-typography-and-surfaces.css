@@ -426,7 +426,7 @@ html[data-ag-font-mode="native"],
 html[data-ag-font-mode="native"] body,
 html[data-ag-font-mode="native"] body[data-agy-theme],
 html[data-ag-font-mode="native"] .pdf-sdk-root {
-  --editor-font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Monaco, 'Cascadia Mono', Consolas, monospace !important;
+  --editor-font-family: 'Google Sans Code', SFMono-Regular, 'SF Mono', Menlo, Monaco, 'PingFang SC', ui-monospace, monospace !important;
   --font-mono: var(--editor-font-family) !important;
 }
 html[data-ag-font-mode="native"] :is([data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .select-text, .prose, .markdown, article),

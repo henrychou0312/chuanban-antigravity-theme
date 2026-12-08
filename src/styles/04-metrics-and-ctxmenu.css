@@ -57,6 +57,19 @@ html[data-ag-metrics-active="1"] :is(#antigravity\.agentSidePanelInputBox, [id="
   clip-path: inset(50%) !important;
 }
 
+/* When Official Context Quota Ring Button is toggled OFF:
+ * 1) Empty/no-pill sessions keep the native ring visible while disabling pointer/hover/click interactions.
+ * 2) Pill-visible sessions also set visibility:hidden on the hidden native trigger so it leaves Tab order & a11y tree. */
+html[data-ag-metrics-official-btn="0"] [data-testid="context-usage-indicator"] {
+  pointer-events: none !important;
+  cursor: default !important;
+}
+
+html[data-ag-metrics-official-btn="0"][data-ag-metrics-active="1"] :is(#antigravity\.agentSidePanelInputBox, [id="antigravity.agentSidePanelInputBox"])[data-ag-pill-visible="1"] [data-testid="context-usage-indicator"],
+html[data-ag-metrics-official-btn="0"][data-ag-metrics-active="1"] :is(#antigravity\.agentSidePanelInputBox, [id="antigravity.agentSidePanelInputBox"])[data-ag-pill-visible="1"] .agy-composer-footer [data-testid="context-usage-indicator"] {
+  visibility: hidden !important;
+}
+
 :is(#antigravity\.agentSidePanelInputBox, [id="antigravity.agentSidePanelInputBox"]) div[data-ag-row-mode] {
   gap: 4px !important;
 }
@@ -103,15 +116,16 @@ html[data-ag-metrics-active="1"] :is(#antigravity\.agentSidePanelInputBox, [id="
   position: relative;
   display: none;
   align-items: center;
+  box-sizing: border-box;
   order: 2 !important;
   flex: 0 0 auto !important;
   max-width: max-content !important;
   min-width: 0 !important;
   height: 24px;
   margin: 0 !important;
-  padding: 0 4px !important;
-  border: none !important;
-  border-radius: 0 !important;
+  padding: 0 5px !important;
+  border: 1px solid transparent !important;
+  border-radius: 6px !important;
   background: transparent !important;
   box-shadow: none !important;
   font-family: var(--font-mono) !important;
@@ -120,22 +134,48 @@ html[data-ag-metrics-active="1"] :is(#antigravity\.agentSidePanelInputBox, [id="
   font-weight: 500 !important;
   letter-spacing: -0.02em !important;
   color: var(--secondary-foreground, var(--foreground)) !important;
-  opacity: 0.92 !important;
+  opacity: 0.96 !important;
   line-height: 1 !important;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   user-select: none;
-  cursor: pointer;
-  transition: opacity 120ms ease, color 120ms ease;
+  cursor: default;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 90ms ease;
 }
 
-.ag-live-metrics-pill:not(#__ag_s):hover,
-.ag-live-metrics-pill:not(#__ag_s):hover .ag-live-metrics-text:not(#__ag_s) {
-  opacity: 1 !important;
-  color: var(--foreground) !important;
-  background: transparent !important;
-  border: none !important;
+html:not([data-ag-metrics-official-btn="0"]) .ag-live-metrics-pill:not(#__ag_s) {
+  cursor: pointer;
+}
+
+html:not([data-ag-metrics-official-btn="0"]) .ag-live-metrics-pill:not(#__ag_s):hover {
+  background-color: color-mix(in srgb, var(--foreground) 3.5%, transparent) !important;
+  border-color: color-mix(in srgb, var(--foreground) 11%, transparent) !important;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 4%, transparent) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"]:not([data-ag-metrics-official-btn="0"]) body, html:not([data-ag-metrics-official-btn="0"]) body.dark) .ag-live-metrics-pill:not(#__ag_s):hover {
+  background-color: color-mix(in srgb, var(--foreground) 5%, transparent) !important;
+  border-color: color-mix(in srgb, var(--foreground) 14%, transparent) !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16) !important;
+}
+
+html:not([data-ag-metrics-official-btn="0"]) .ag-live-metrics-pill:not(#__ag_s):active,
+html:not([data-ag-metrics-official-btn="0"]) :is(#antigravity\.agentSidePanelInputBox, [id="antigravity.agentSidePanelInputBox"]):has([data-testid="context-usage-indicator"][aria-expanded="true"]) .ag-live-metrics-pill:not(#__ag_s) {
+  background-color: color-mix(in srgb, var(--foreground) 7.5%, transparent) !important;
+  border-color: color-mix(in srgb, var(--foreground) 16%, transparent) !important;
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--foreground) 7%, transparent) !important;
+}
+
+:is(html[data-ag-theme-mode="dark"]:not([data-ag-metrics-official-btn="0"]) body, html:not([data-ag-metrics-official-btn="0"]) body.dark) .ag-live-metrics-pill:not(#__ag_s):active,
+:is(html[data-ag-theme-mode="dark"]:not([data-ag-metrics-official-btn="0"]) body, html:not([data-ag-metrics-official-btn="0"]) body.dark) :is(#antigravity\.agentSidePanelInputBox, [id="antigravity.agentSidePanelInputBox"]):has([data-testid="context-usage-indicator"][aria-expanded="true"]) .ag-live-metrics-pill:not(#__ag_s) {
+  background-color: color-mix(in srgb, var(--foreground) 9.5%, transparent) !important;
+  border-color: color-mix(in srgb, var(--foreground) 18%, transparent) !important;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.24) !important;
+}
+
+html:not([data-ag-metrics-official-btn="0"]) .ag-live-metrics-pill:not(#__ag_s):active {
+  transform: translateY(0.5px);
 }
 
 .ag-live-metrics-pill:not(#__ag_s)[data-ag-row-mode="bottom"] {
@@ -153,6 +193,16 @@ html[data-ag-metrics-active="1"] :is(#antigravity\.agentSidePanelInputBox, [id="
   border: none !important;
   border-top: 1px dashed var(--border) !important;
   background-color: transparent !important;
+}
+
+html:not([data-ag-metrics-official-btn="0"]) .ag-live-metrics-pill:not(#__ag_s)[data-ag-row-mode="bottom"]:hover {
+  border-radius: 5px !important;
+  background-color: color-mix(in srgb, var(--foreground) 3.5%, transparent) !important;
+}
+
+html:not([data-ag-metrics-official-btn="0"]) .ag-live-metrics-pill:not(#__ag_s)[data-ag-row-mode="bottom"]:active {
+  border-radius: 5px !important;
+  background-color: color-mix(in srgb, var(--foreground) 7.5%, transparent) !important;
 }
 
 .ag-live-metrics-pill:not(#__ag_s) .ag-live-metrics-text:not(#__ag_s) {
@@ -322,6 +372,14 @@ html[data-ag-metrics-active="1"] :is(#antigravity\.agentSidePanelInputBox, [id="
   pointer-events: auto !important;
 }
 
+/* Native preset (A 原版配色) CJK fallback guard: keep official Google Sans Code for Latin/digits with clean PingFang SC CJK fallback */
+html[data-ag-preset="native"] .ag-live-metrics-pill:not(#__ag_s),
+html[data-ag-preset="native"] .ag-live-metrics-pill:not(#__ag_s) .ag-live-metrics-text:not(#__ag_s),
+html[data-ag-preset="native"] #ag-live-metrics-tooltip,
+html[data-ag-preset="native"] #ag-live-metrics-tooltip .ag-tt-warn-cmd {
+  font-family: 'Google Sans Code', SFMono-Regular, 'SF Mono', Menlo, 'PingFang SC', sans-serif !important;
+}
+
 #ag-live-metrics-tooltip .ag-tt-ctx-stack {
   display: flex;
   align-items: stretch;
@@ -345,18 +403,6 @@ html[data-ag-metrics-active="1"] :is(#antigravity\.agentSidePanelInputBox, [id="
   height: 100%;
   background-color: var(--link, var(--primary));
   transition: width 180ms ease;
-}
-
-#ag-live-metrics-tooltip .ag-tt-ctx-seg-conv.ag-ctx-warn {
-  background-color: var(--warning, #B8843B) !important;
-}
-
-#ag-live-metrics-tooltip .ag-tt-ctx-seg-conv.ag-ctx-crit {
-  background-color: #DC2626 !important;
-}
-
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #ag-live-metrics-tooltip .ag-tt-ctx-seg-conv.ag-ctx-crit {
-  background-color: #F87171 !important;
 }
 
 #ag-live-metrics-tooltip .ag-tt-ctx-legend {
@@ -655,6 +701,10 @@ html[data-ag-metrics-active="1"] :is(#antigravity\.agentSidePanelInputBox, [id="
   pointer-events: none;
 }
 
+html[data-ag-preset="native"] .ag-ctx-card .ag-ctx-header {
+  font-family: 'Google Sans Code', SFMono-Regular, 'SF Mono', Menlo, 'PingFang SC', sans-serif !important;
+}
+
 .ag-ctx-card .ag-ctx-item {
   display: flex;
   align-items: center;
@@ -743,3 +793,37 @@ html[data-ag-metrics-active="1"] :is(#antigravity\.agentSidePanelInputBox, [id="
   background-color: var(--ag-ctx-sep);
 }
 /* __AG_CONTEXT_MENU_CSS_END__ */
+
+/* Issue #76 Optional Native Monochrome Line Icon for Sidebar, Tab & View Header Token Analytics Plugin (0ms CSS switch via mask-image + currentColor) */
+html[data-ag-token-icon="monochrome"] [data-testid="plugin-sidebar-item"][data-sidecar-id*="chuanban-token-analytics"] [data-testid="plugin-sidebar-item-icon"],
+html[data-ag-token-icon="monochrome"] [data-tab-id*="chuanban-token-analytics"] :has(> img[src^="data:image/svg+xml"]),
+html[data-ag-token-icon="monochrome"] [data-testid="plugin-view-title-bar"] :has(> img[src^="data:image/svg+xml"][src*="barCyan"]:only-child) {
+  position: relative;
+}
+
+html[data-ag-token-icon="monochrome"] [data-testid="plugin-sidebar-item"][data-sidecar-id*="chuanban-token-analytics"] [data-testid="plugin-sidebar-item-icon"] img,
+html[data-ag-token-icon="monochrome"] [data-tab-id*="chuanban-token-analytics"] img[src^="data:image/svg+xml"],
+html[data-ag-token-icon="monochrome"] [data-testid="plugin-view-title-bar"] :has(> img[src^="data:image/svg+xml"][src*="barCyan"]:only-child) > img[src^="data:image/svg+xml"][src*="barCyan"] {
+  opacity: 0 !important;
+}
+
+html[data-ag-token-icon="monochrome"] [data-testid="plugin-sidebar-item"][data-sidecar-id*="chuanban-token-analytics"] [data-testid="plugin-sidebar-item-icon"]::after,
+html[data-ag-token-icon="monochrome"] [data-tab-id*="chuanban-token-analytics"] :has(> img[src^="data:image/svg+xml"])::after,
+html[data-ag-token-icon="monochrome"] [data-testid="plugin-view-title-bar"] :has(> img[src^="data:image/svg+xml"][src*="barCyan"]:only-child)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 16px;
+  height: 16px;
+  pointer-events: none;
+  background-color: currentColor;
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 3v16a2 2 0 0 0 2 2h16'/%3E%3Cpath d='M8 17v-4'/%3E%3Cpath d='M13 17V9'/%3E%3Cpath d='M18 17V5'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.85' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 3v16a2 2 0 0 0 2 2h16'/%3E%3Cpath d='M8 17v-4'/%3E%3Cpath d='M13 17V9'/%3E%3Cpath d='M18 17V5'/%3E%3C/svg%3E");
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
