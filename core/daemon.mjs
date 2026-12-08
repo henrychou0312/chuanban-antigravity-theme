@@ -232,7 +232,7 @@ function resolveActiveChannelEndpoints(channelMode = 'auto', userCfg = {}) {
 // ============================================================================
 // 2. 动态构建注入载荷（支持 core/ + user/ 实时合并与热更新签名）
 // ============================================================================
-const BASE_VERSION = '20261204-v6.3.3';
+const BASE_VERSION = '20261208-v6.3.10';
 let cachedBundleSig = '';
 let cachedInjectScript = '';
 let cachedIframeInjectScript = '';
@@ -685,7 +685,7 @@ function getInstalledCurrentVersion() {
   }
   const cleaned = String(BASE_VERSION || '').replace(/-(?:en|stable|insiders|disabled)(?:-.*)?$/i, '');
   const m = cleaned.match(/(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/);
-  return m ? m[1] : '6.3.3';
+  return m ? m[1] : '6.3.10';
 }
 
 function formatCliPathArg(filePath) {
@@ -1702,6 +1702,584 @@ function persistUiLangToUserConfig(rawUiLang, skipNewDocSync = false) {
     logDaemonEvent(`persistUiLang error: ${err?.message || err}`);
     return false;
   }
+}
+
+function normalizeMetricsOfficialBtnEnabledValue(rawVal) {
+  if (typeof rawVal === 'boolean') return rawVal;
+  const s = String(rawVal ?? '').trim().toLowerCase();
+  if (s === 'false' || s === '0' || s === 'off' || s === 'no') return false;
+  return true;
+}
+
+function broadcastMetricsOfficialBtnEnabledToTargets(rawEnabled, excludeTargetId = null) {
+  if (!activeConfig.enabled) return;
+  const wantEnabled = normalizeMetricsOfficialBtnEnabledValue(rawEnabled);
+  if (activeConfig.modules && typeof activeConfig.modules === 'object') {
+    activeConfig.modules.metricsOfficialBtn = wantEnabled;
+  }
+  const expr = `window.__ag_set_host_metrics_official_btn_enabled && window.__ag_set_host_metrics_official_btn_enabled(${JSON.stringify(wantEnabled)}, false)`;
+  const tasks = [];
+  for (const [id, entry] of attachedTargets.entries()) {
+    if (!entry?.hostConfirmed) continue;
+    if (entry.updateNewDocScript) {
+      tasks.push(entry.updateNewDocScript().catch(() => {}));
+    }
+    if (!excludeTargetId || id !== excludeTargetId) {
+      if (entry.send && entry.type !== 'iframe') {
+        tasks.push(entry.send('Runtime.evaluate', { expression: expr, returnByValue: false }).catch(() => {}));
+      }
+    }
+  }
+  if (tasks.length > 0) {
+    void Promise.allSettled(tasks);
+  }
+}
+
+function persistMetricsOfficialBtnEnabledToUserConfig(rawEnabled, skipNewDocSync = false) {
+  if (SAFE_MODE) return false;
+  const wantEnabled = normalizeMetricsOfficialBtnEnabledValue(rawEnabled);
+  const cfgPath = path.join(USER_DIR, 'config.json');
+  const tmpPath = `${cfgPath}.tmp-${process.pid}-mob-${++cfgWriteSeq}`;
+  try {
+    fs.mkdirSync(USER_DIR, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(USER_DIR, 0o700);
+    } catch {}
+    let currentObj = {};
+    if (fs.existsSync(cfgPath)) {
+      let parsed = null;
+      try {
+        const rawText = fs.readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, '');
+        parsed = JSON.parse(rawText);
+      } catch (parseErr) {
+        logDaemonEvent(`persistMetricsOfficialBtnEnabled skipped: user/config.json unreadable (${parseErr?.message || parseErr})`);
+        return false;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return false;
+      }
+      currentObj = parsed;
+    }
+    const curModules =
+      currentObj.modules && typeof currentObj.modules === 'object' && !Array.isArray(currentObj.modules)
+        ? currentObj.modules
+        : {};
+    if (curModules.metricsOfficialBtn === wantEnabled && 'metricsOfficialBtn' in curModules) {
+      return true;
+    }
+    const nextModules = Object.assign({ metricsOfficialBtn: wantEnabled }, curModules, {
+      metricsOfficialBtn: wantEnabled
+    });
+    const updatedObj = {};
+    let inserted = false;
+    for (const [k, v] of Object.entries(currentObj)) {
+      if (k === 'modules') {
+        updatedObj.modules = nextModules;
+        inserted = true;
+      } else {
+        updatedObj[k] = v;
+      }
+    }
+    if (!inserted) {
+      updatedObj.modules = nextModules;
+    }
+    writePrivateUserConfigAtomicSync(tmpPath, cfgPath, `${JSON.stringify(updatedObj, null, 2)}\n`);
+    if (rebuildBundleIfNeeded({ fromUiPersist: true }) && !skipNewDocSync) {
+      const tasks = [];
+      for (const [, entry] of attachedTargets.entries()) {
+        if (entry?.hostConfirmed && entry.updateNewDocScript) {
+          tasks.push(entry.updateNewDocScript().catch(() => {}));
+        }
+      }
+      if (tasks.length > 0) void Promise.allSettled(tasks);
+    }
+    return true;
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    logDaemonEvent(`persistMetricsOfficialBtnEnabled error: ${err?.message || err}`);
+    return false;
+  }
+}
+
+function normalizeQuotaBarEnabledValue(rawVal) {
+  if (typeof rawVal === 'boolean') return rawVal;
+  const s = String(rawVal ?? '').trim().toLowerCase();
+  if (s === 'false' || s === '0' || s === 'off' || s === 'no') return false;
+  return true;
+}
+
+function broadcastQuotaBarEnabledToTargets(rawEnabled, excludeTargetId = null) {
+  if (!activeConfig.enabled) return;
+  const wantEnabled = normalizeQuotaBarEnabledValue(rawEnabled);
+  if (activeConfig.modules && typeof activeConfig.modules === 'object') {
+    activeConfig.modules.quotaBar = wantEnabled;
+  }
+  const expr = `window.__ag_set_host_quota_bar_enabled && window.__ag_set_host_quota_bar_enabled(${JSON.stringify(wantEnabled)}, false)`;
+  const tasks = [];
+  for (const [id, entry] of attachedTargets.entries()) {
+    if (!entry?.hostConfirmed) continue;
+    if (entry.updateNewDocScript) {
+      tasks.push(entry.updateNewDocScript().catch(() => {}));
+    }
+    if (!excludeTargetId || id !== excludeTargetId) {
+      if (entry.send && entry.type !== 'iframe') {
+        tasks.push(entry.send('Runtime.evaluate', { expression: expr, returnByValue: false }).catch(() => {}));
+      }
+    }
+  }
+  if (tasks.length > 0) {
+    void Promise.allSettled(tasks);
+  }
+}
+
+function persistQuotaBarEnabledToUserConfig(rawEnabled, skipNewDocSync = false) {
+  if (SAFE_MODE) return false;
+  const wantEnabled = normalizeQuotaBarEnabledValue(rawEnabled);
+  const cfgPath = path.join(USER_DIR, 'config.json');
+  const tmpPath = `${cfgPath}.tmp-${process.pid}-qb-${++cfgWriteSeq}`;
+  try {
+    fs.mkdirSync(USER_DIR, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(USER_DIR, 0o700);
+    } catch {}
+    let currentObj = {};
+    if (fs.existsSync(cfgPath)) {
+      let parsed = null;
+      try {
+        const rawText = fs.readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, '');
+        parsed = JSON.parse(rawText);
+      } catch (parseErr) {
+        logDaemonEvent(`persistQuotaBarEnabled skipped: user/config.json unreadable (${parseErr?.message || parseErr})`);
+        return false;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return false;
+      }
+      currentObj = parsed;
+    }
+    const curModules =
+      currentObj.modules && typeof currentObj.modules === 'object' && !Array.isArray(currentObj.modules)
+        ? currentObj.modules
+        : {};
+    if (curModules.quotaBar === wantEnabled && 'quotaBar' in curModules) {
+      return true;
+    }
+    const nextModules = Object.assign({ quotaBar: wantEnabled }, curModules, { quotaBar: wantEnabled });
+    const updatedObj = {};
+    let inserted = false;
+    for (const [k, v] of Object.entries(currentObj)) {
+      if (k === 'modules') {
+        updatedObj.modules = nextModules;
+        inserted = true;
+      } else {
+        updatedObj[k] = v;
+      }
+    }
+    if (!inserted) {
+      updatedObj.modules = nextModules;
+    }
+    writePrivateUserConfigAtomicSync(tmpPath, cfgPath, `${JSON.stringify(updatedObj, null, 2)}\n`);
+    if (rebuildBundleIfNeeded({ fromUiPersist: true }) && !skipNewDocSync) {
+      const tasks = [];
+      for (const [, entry] of attachedTargets.entries()) {
+        if (entry?.hostConfirmed && entry.updateNewDocScript) {
+          tasks.push(entry.updateNewDocScript().catch(() => {}));
+        }
+      }
+      if (tasks.length > 0) void Promise.allSettled(tasks);
+    }
+    return true;
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    logDaemonEvent(`persistQuotaBarEnabled error: ${err?.message || err}`);
+    return false;
+  }
+}
+
+function normalizeTokenIconStyleValue(rawVal) {
+  const s = String(rawVal ?? '').trim().toLowerCase();
+  if (s === 'color' || s === 'colorful' || s === 'colour' || s === '彩色') {
+    return 'color';
+  }
+  return 'monochrome';
+}
+
+function broadcastTokenIconStyleToTargets(rawStyle, excludeTargetId = null) {
+  if (!activeConfig.enabled) return;
+  const normStyle = normalizeTokenIconStyleValue(rawStyle);
+  activeConfig.tokenIconStyle = normStyle;
+  const expr = `window.__ag_set_host_token_icon_style && window.__ag_set_host_token_icon_style(${JSON.stringify(normStyle)}, false)`;
+  const tasks = [];
+  for (const [id, entry] of attachedTargets.entries()) {
+    if (!entry?.hostConfirmed) continue;
+    if (entry.updateNewDocScript) {
+      tasks.push(entry.updateNewDocScript().catch(() => {}));
+    }
+    if (!excludeTargetId || id !== excludeTargetId) {
+      if (entry.send && entry.type !== 'iframe') {
+        tasks.push(entry.send('Runtime.evaluate', { expression: expr, returnByValue: false }).catch(() => {}));
+      }
+    }
+  }
+  if (tasks.length > 0) {
+    void Promise.allSettled(tasks);
+  }
+}
+
+function persistTokenIconStyleToUserConfig(rawStyle, skipNewDocSync = false) {
+  if (SAFE_MODE) return false;
+  const normStyle = normalizeTokenIconStyleValue(rawStyle);
+  const cfgPath = path.join(USER_DIR, 'config.json');
+  const tmpPath = `${cfgPath}.tmp-${process.pid}-ti-${++cfgWriteSeq}`;
+  try {
+    fs.mkdirSync(USER_DIR, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(USER_DIR, 0o700);
+    } catch {}
+    let currentObj = {};
+    if (fs.existsSync(cfgPath)) {
+      let parsed = null;
+      try {
+        const rawText = fs.readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, '');
+        parsed = JSON.parse(rawText);
+      } catch (parseErr) {
+        logDaemonEvent(`persistTokenIconStyle skipped: user/config.json unreadable (${parseErr?.message || parseErr})`);
+        return false;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return false;
+      }
+      currentObj = parsed;
+    }
+    if (normalizeTokenIconStyleValue(currentObj.tokenIconStyle) === normStyle && 'tokenIconStyle' in currentObj) {
+      return true;
+    }
+    const updatedObj = Object.assign({}, currentObj, { tokenIconStyle: normStyle });
+    writePrivateUserConfigAtomicSync(tmpPath, cfgPath, `${JSON.stringify(updatedObj, null, 2)}\n`);
+    if (rebuildBundleIfNeeded({ fromUiPersist: true }) && !skipNewDocSync) {
+      const tasks = [];
+      for (const [, entry] of attachedTargets.entries()) {
+        if (entry?.hostConfirmed && entry.updateNewDocScript) {
+          tasks.push(entry.updateNewDocScript().catch(() => {}));
+        }
+      }
+      if (tasks.length > 0) void Promise.allSettled(tasks);
+    }
+    return true;
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    logDaemonEvent(`persistTokenIconStyle error: ${err?.message || err}`);
+    return false;
+  }
+}
+
+let cachedOfficialAgyBinary = null;
+let inFlightOfficialQuotaPromise = null;
+let lastOfficialQuotaResult = null;
+let lastOfficialQuotaSuccessMs = 0;
+let lastOfficialQuotaFastFailResult = null;
+let lastOfficialQuotaFastFailMs = 0;
+const OFFICIAL_QUOTA_COOLDOWN_MS = 15000;
+const OFFICIAL_QUOTA_FAST_FAIL_COOLDOWN_MS = 4000;
+const OFFICIAL_QUOTA_TIMEOUT_MS = 16000;
+
+function isOfficialAgyExecutable(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile()) return false;
+    fs.accessSync(filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function canonicalAgyPathKey(filePath) {
+  let resolved = path.resolve(filePath);
+  try {
+    resolved = fs.realpathSync(resolved);
+  } catch {}
+  return resolved;
+}
+
+function resolveOfficialAgyCandidates() {
+  const home = os.homedir();
+  const rawCandidates = [
+    path.join(home, '.local', 'bin', 'agy'),
+    '/opt/homebrew/bin/agy',
+    '/usr/local/bin/agy',
+    '/usr/bin/agy',
+    path.join(home, '.npm-global', 'bin', 'agy'),
+    path.join(home, '.bun', 'bin', 'agy'),
+    path.join(home, '.volta', 'bin', 'agy'),
+    path.join(home, '.asdf', 'shims', 'agy')
+  ];
+  const pathEnv = String(process.env.PATH || '');
+  for (const dir of pathEnv.split(':')) {
+    const d = dir.trim().replace(/^"+|"+$/g, '');
+    if (!d) continue;
+    rawCandidates.push(path.join(d, 'agy'));
+  }
+  const seen = new Set();
+  const valid = [];
+  for (const cand of rawCandidates) {
+    if (!isOfficialAgyExecutable(cand)) continue;
+    const key = canonicalAgyPathKey(cand);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    valid.push({ cmd: cand, bare: false, key });
+  }
+  if (valid.length === 0) {
+    return [{ cmd: 'agy', bare: true, key: '__bare__' }];
+  }
+  return valid;
+}
+
+function parseOfficialAgyResetEpochSec(raw) {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const ms = Date.parse(s);
+  if (!Number.isFinite(ms)) return null;
+  const sec = Math.floor(ms / 1000);
+  if (sec <= 86400) return null;
+  return sec;
+}
+
+function parseOfficialAgyUsagePayload(stdoutText) {
+  const trimmed = String(stdoutText || '').trim();
+  if (!trimmed) {
+    throw Object.assign(new Error('Empty response from agy usage'), { code: 'cli_empty' });
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    const lastBrace = trimmed.lastIndexOf('}');
+    if (lastBrace >= 0) {
+      for (let idx = trimmed.indexOf('{'); idx >= 0 && idx < lastBrace; idx = trimmed.indexOf('{', idx + 1)) {
+        try {
+          parsed = JSON.parse(trimmed.slice(idx, lastBrace + 1));
+          break;
+        } catch {}
+      }
+    }
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    throw Object.assign(new Error('Invalid JSON output from agy usage'), { code: 'cli_parse_error' });
+  }
+  if (parsed.status && String(parsed.status).toUpperCase() !== 'SUCCESS') {
+    throw Object.assign(new Error(String(parsed.error || parsed.response || `agy usage status ${parsed.status}`)), {
+      code: 'cli_status_error'
+    });
+  }
+  const data = parsed?.command?.data || parsed?.data || parsed;
+  const rawGroups = Array.isArray(data?.groups) ? data.groups : [];
+  const groups = rawGroups.map((g) => ({
+    displayName: String(g?.name || g?.displayName || 'Quota').trim() || 'Quota',
+    buckets: Array.isArray(g?.buckets)
+      ? g.buckets.map((b) => {
+          const remRaw =
+            b?.remaining_fraction !== undefined
+              ? b.remaining_fraction
+              : b?.remainingFraction !== undefined
+                ? b.remainingFraction
+                : null;
+          const remNum = typeof remRaw === 'number' ? remRaw : Number(remRaw);
+          return {
+            bucketId: String(b?.id || b?.bucketId || ''),
+            displayName: String(b?.name || b?.displayName || ''),
+            window: String(b?.window || ''),
+            remainingFraction: Number.isFinite(remNum) ? Math.max(0, Math.min(1, remNum)) : null,
+            resetSec: parseOfficialAgyResetEpochSec(b?.reset_time || b?.resetTime)
+          };
+        })
+      : []
+  }));
+  return {
+    ok: true,
+    source: 'agy-cli',
+    updatedAtSec: Math.floor(Date.now() / 1000),
+    groups
+  };
+}
+
+function classifyOfficialAgyExecError(err, stdout, stderr, timedOut = false) {
+  const stderrStr = String(stderr || '').trim();
+  const stdoutStr = String(stdout || '').trim();
+  let stdoutIsJson = false;
+  if (stdoutStr.startsWith('{') && stdoutStr.endsWith('}')) {
+    try {
+      const p = JSON.parse(stdoutStr);
+      if (p && typeof p === 'object') stdoutIsJson = true;
+    } catch {}
+  }
+  // Avoid scanning valid JSON stdout so message payloads never misclassify as CLI usage/outdated errors
+  const outLower = (stdoutIsJson ? stderrStr : `${stderrStr} ${stdoutStr}`).toLowerCase();
+  const combinedLower = `${String(err?.message || '')} ${outLower}`.toLowerCase();
+  if (err?.code === 'ENOENT') {
+    return { errorCode: 'cli_not_found', error: String(stderrStr || err.message || 'cli_not_found').trim().slice(0, 240) };
+  }
+  if (timedOut || err?.killed || err?.signal === 'SIGTERM' || combinedLower.includes('timed out')) {
+    return { errorCode: 'cli_timeout', error: String(stderrStr || err.message || 'cli_timeout').trim().slice(0, 240) };
+  }
+  const isOutdated =
+    outLower.includes('unexpected argument') ||
+    outLower.includes('unknown command') ||
+    outLower.includes('unknown subcommand') ||
+    outLower.includes('unrecognized subcommand') ||
+    outLower.includes('unrecognized option') ||
+    outLower.includes('unknown flag') ||
+    outLower.includes('flag provided but not defined');
+  if (isOutdated) {
+    return { errorCode: 'cli_outdated', error: String(stderrStr || err.message || 'cli_outdated').trim().slice(0, 240) };
+  }
+  if (/not logged in|please (?:log ?in|sign in)|unauthenticated|not signed in|authentication required/i.test(outLower)) {
+    return { errorCode: 'cli_not_logged_in', error: String(stderrStr || err.message || 'cli_not_logged_in').trim().slice(0, 240) };
+  }
+  return { errorCode: 'cli_error', error: String(stderrStr || err?.message || 'cli_error').trim().slice(0, 240) };
+}
+
+function execOfficialAgyBinaryOnce(bin) {
+  return new Promise((resolve) => {
+    const env = { ...process.env, NO_COLOR: '1' };
+    const home = os.homedir();
+    const extraPaths = [
+      path.join(home, '.local', 'bin'),
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+      path.join(home, '.npm-global', 'bin'),
+      path.join(home, '.bun', 'bin')
+    ];
+    const existing = String(env.PATH || '');
+    const existingSet = new Set(existing.split(':').filter(Boolean));
+    const missing = extraPaths.filter((p) => !existingSet.has(p));
+    if (missing.length > 0) {
+      env.PATH = [...missing, existing].filter(Boolean).join(':');
+    }
+    let timedOut = false;
+    const child = execFile(
+      bin.cmd,
+      ['usage', '--json'],
+      {
+        encoding: 'utf8',
+        maxBuffer: 2 * 1024 * 1024,
+        env
+      },
+      (err, stdout, stderr) => {
+        clearTimeout(killTimer);
+        if (err) {
+          const classified = classifyOfficialAgyExecError(err, stdout, stderr, timedOut);
+          resolve({
+            ok: false,
+            errorCode: classified.errorCode,
+            error: classified.error,
+            binaryPath: bin.cmd
+          });
+          return;
+        }
+        try {
+          const parsed = parseOfficialAgyUsagePayload(stdout);
+          resolve(Object.assign(parsed, { binaryPath: bin.cmd }));
+        } catch (parseErr) {
+          resolve({
+            ok: false,
+            errorCode: parseErr?.code || 'cli_parse_error',
+            error: String(parseErr?.message || parseErr).slice(0, 240),
+            binaryPath: bin.cmd
+          });
+        }
+      }
+    );
+    const killTimer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill('SIGTERM');
+      } catch {}
+    }, OFFICIAL_QUOTA_TIMEOUT_MS);
+    if (typeof killTimer.unref === 'function') killTimer.unref();
+  });
+}
+
+async function execOfficialAgyUsageOnce() {
+  const hasValidCache =
+    cachedOfficialAgyBinary && !cachedOfficialAgyBinary.bare && isOfficialAgyExecutable(cachedOfficialAgyBinary.cmd);
+  let snapshot = null;
+  const firstBin = hasValidCache ? cachedOfficialAgyBinary : (snapshot = resolveOfficialAgyCandidates())[0];
+  const firstRes = await execOfficialAgyBinaryOnce(firstBin);
+  if (firstRes.ok) {
+    if (!firstBin.bare) cachedOfficialAgyBinary = firstBin;
+    return firstRes;
+  }
+  if (firstRes.errorCode === 'cli_not_found' && cachedOfficialAgyBinary?.cmd === firstBin.cmd) {
+    cachedOfficialAgyBinary = null;
+  }
+  // If an outdated binary was hit (not timeout, not bare), fall through once to the next distinct candidate
+  if (firstRes.errorCode === 'cli_outdated' && !firstBin.bare) {
+    const allCands = snapshot || resolveOfficialAgyCandidates();
+    const firstKey = firstBin.key || canonicalAgyPathKey(firstBin.cmd);
+    const nextBin = allCands.find((c) => !c.bare && c.key !== firstKey);
+    if (nextBin) {
+      const secondRes = await execOfficialAgyBinaryOnce(nextBin);
+      if (secondRes.ok) {
+        cachedOfficialAgyBinary = nextBin;
+        return secondRes;
+      }
+      if (secondRes.errorCode === 'cli_outdated') {
+        if (cachedOfficialAgyBinary?.cmd === firstBin.cmd) cachedOfficialAgyBinary = null;
+        return {
+          ok: false,
+          errorCode: 'cli_outdated',
+          error: `${secondRes.error} [tried: ${firstBin.cmd}, ${nextBin.cmd}]`.slice(0, 240)
+        };
+      }
+      // Second candidate is newer (failed for another reason such as not_logged_in/timeout), so its error is more actionable
+      return secondRes;
+    }
+    if (cachedOfficialAgyBinary?.cmd === firstBin.cmd) cachedOfficialAgyBinary = null;
+  }
+  return firstRes;
+}
+
+async function queryOfficialQuotaViaAgyCli() {
+  const now = Date.now();
+  if (lastOfficialQuotaResult && lastOfficialQuotaSuccessMs > 0 && now - lastOfficialQuotaSuccessMs < OFFICIAL_QUOTA_COOLDOWN_MS) {
+    return Object.assign({}, lastOfficialQuotaResult, { throttled: true });
+  }
+  if (
+    lastOfficialQuotaFastFailResult &&
+    lastOfficialQuotaFastFailMs > 0 &&
+    now - lastOfficialQuotaFastFailMs < OFFICIAL_QUOTA_FAST_FAIL_COOLDOWN_MS
+  ) {
+    return Object.assign({}, lastOfficialQuotaFastFailResult, { throttled: true });
+  }
+  if (inFlightOfficialQuotaPromise) {
+    return inFlightOfficialQuotaPromise;
+  }
+  inFlightOfficialQuotaPromise = (async () => {
+    try {
+      const res = await execOfficialAgyUsageOnce();
+      if (res && res.ok && Array.isArray(res.groups) && res.groups.length > 0) {
+        lastOfficialQuotaResult = res;
+        lastOfficialQuotaSuccessMs = Date.now();
+        lastOfficialQuotaFastFailResult = null;
+        lastOfficialQuotaFastFailMs = 0;
+      } else if (res && (res.errorCode === 'cli_outdated' || res.errorCode === 'cli_not_found')) {
+        lastOfficialQuotaFastFailResult = res;
+        lastOfficialQuotaFastFailMs = Date.now();
+      }
+      return res;
+    } finally {
+      inFlightOfficialQuotaPromise = null;
+    }
+  })();
+  return inFlightOfficialQuotaPromise;
 }
 
 const BROWSER_PREVIEW_EXT_WHITELIST_RE = /^\.(html?|pdf|svg)$/i;
@@ -2755,6 +3333,8 @@ function rebuildBundleIfNeeded(opts = {}) {
     {
       i18n: true,
       metrics: true,
+      metricsOfficialBtn: true,
+      quotaBar: false,
       tokenAnalytics: true,
       composerWaxSeal: true,
       perfShield: true,
@@ -2771,6 +3351,7 @@ function rebuildBundleIfNeeded(opts = {}) {
     },
     rawModules
   );
+  modules.metricsOfficialBtn = normalizeMetricsOfficialBtnEnabledValue(modules.metricsOfficialBtn);
   if (SAFE_MODE && activeConfig?.modules && typeof activeConfig.modules.i18n === 'boolean') {
     modules.i18n = activeConfig.modules.i18n;
   }
@@ -2866,6 +3447,14 @@ function rebuildBundleIfNeeded(opts = {}) {
     normalizedSelectors.excludeI18n +=
       ', [data-testid^="credential-row-"] [data-testid="credential-scope-display"], [data-testid="credential-host-chips"], [data-testid="chat-credential-card-hosts"], [data-testid="chat-mention-chip"], [data-testid^="chat-mention-option-"], [data-testid="session-speaker-label"], [data-testid="session-ref-title"]';
   }
+  if (
+    typeof normalizedSelectors.excludeI18n === 'string' &&
+    normalizedSelectors.excludeI18n.trim() &&
+    !normalizedSelectors.excludeI18n.includes('sidebar-agent-row-summary')
+  ) {
+    normalizedSelectors.excludeI18n +=
+      ', [data-testid="sidebar-agent-row-summary"], [data-testid="conversation-hover-card-machine-name"], [data-testid="mobile-deployment-name"], [data-testid="breadcrumb-collapsible-label"]';
+  }
 
   const DEFAULT_ALLOWED_ORIGINS = [
     'http://127.0.0.1',
@@ -2881,12 +3470,14 @@ function rebuildBundleIfNeeded(opts = {}) {
       ? userCfg.tokenPricing
       : null;
 
+  const tokenIconStyle = normalizeTokenIconStyleValue(userCfg.tokenIconStyle);
   activeConfig = {
     enabled,
     channel,
     preset,
     darkPreset,
     installedLocale,
+    tokenIconStyle,
     metricsMode,
     contextLimit,
     contextLimitOverride,
@@ -2901,8 +3492,52 @@ function rebuildBundleIfNeeded(opts = {}) {
     endpoints
   };
 
+  const stripLegacyQuotaUserCssBlocks = (rawText) => {
+    const src = String(rawText || '');
+    if (!src) return { text: '', removed: 0 };
+    const markerPairs = [
+      ['/* __CHUANBAN_GHANG_MANUAL_QUOTA_CSS_START__ */', '/* __CHUANBAN_GHANG_MANUAL_QUOTA_CSS_END__ */'],
+      ['/* __CHUANBAN_PRISM_TACTILE_OVERRIDE_START__ */', '/* __CHUANBAN_PRISM_TACTILE_OVERRIDE_END__ */'],
+      ['/* __AG_PLUGIN_QUOTA_BAR_START__ */', '/* __AG_PLUGIN_QUOTA_BAR_END__ */']
+    ];
+    let out = src;
+    let removed = 0;
+    for (const [startMarker, endMarker] of markerPairs) {
+      let searchFrom = 0;
+      while (true) {
+        const startIdx = out.indexOf(startMarker, searchFrom);
+        if (startIdx === -1) break;
+        const endIdx = out.indexOf(endMarker, startIdx + startMarker.length);
+        if (endIdx === -1) break;
+        let cutStart = startIdx;
+        while (cutStart > 0 && (out[cutStart - 1] === ' ' || out[cutStart - 1] === '\t')) cutStart -= 1;
+        let cutEnd = endIdx + endMarker.length;
+        while (cutEnd < out.length && (out[cutEnd] === '\r' || out[cutEnd] === '\n')) cutEnd += 1;
+        out = out.slice(0, cutStart) + out.slice(cutEnd);
+        removed += 1;
+        searchFrom = cutStart;
+      }
+    }
+    return { text: out, removed };
+  };
+
   const baseCss = integrity.files['theme.css'];
-  const customCss = !SAFE_MODE && modules.customCss ? readTextSafe(path.join(USER_DIR, 'custom.css'), '') : '';
+  const rawCustomCss = !SAFE_MODE && modules.customCss ? readTextSafe(path.join(USER_DIR, 'custom.css'), '') : '';
+  const filteredCustomCss = stripLegacyQuotaUserCssBlocks(rawCustomCss);
+  const customCss = filteredCustomCss.text;
+  if (filteredCustomCss.removed > 0) {
+    const noticeKey = `${filteredCustomCss.removed}`;
+    if (rebuildBundleIfNeeded._lastLegacyQuotaNotice !== noticeKey) {
+      rebuildBundleIfNeeded._lastLegacyQuotaNotice = noticeKey;
+      const noticeMsg = `[Daemon] Ignored legacy user/custom.css quota block(s) in memory (css=${filteredCustomCss.removed}) to prevent conflict with built-in quota card. Run "node install.mjs install" to back up and permanently clean user/custom.css.`;
+      console.warn(noticeMsg);
+      try {
+        if (typeof logDaemonEvent === 'function') logDaemonEvent(`WARN ${noticeMsg}`);
+      } catch {}
+    }
+  } else {
+    rebuildBundleIfNeeded._lastLegacyQuotaNotice = null;
+  }
 
   let baseDict = {};
   if (installedLocale !== 'none') {
@@ -2944,7 +3579,8 @@ function rebuildBundleIfNeeded(opts = {}) {
         selectors: activeConfig.selectors,
         hostThemeMode,
         installedEditors,
-        tokenSidecarInstalled
+        tokenSidecarInstalled,
+        tokenIconStyle
       })
     )
     .digest('hex')
@@ -2983,6 +3619,7 @@ function rebuildBundleIfNeeded(opts = {}) {
     preset,
     darkPreset,
     installedLocale,
+    tokenIconStyle,
     cssText: pageCss,
     customCss,
     themeVars,
@@ -3002,6 +3639,7 @@ function rebuildBundleIfNeeded(opts = {}) {
       preset,
       darkPreset,
       installedLocale,
+      tokenIconStyle,
       contextLimit,
       contextLimitOverride,
       modules,
@@ -4430,7 +5068,7 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
 
     const ctxBreakdownSectionEn = [
       `<div class="ag-tt-hdr"><span>Context Window</span><span class="ag-tt-hdr-meta ag-tt-num-${ctxVolTier}">${clampedPct}% used · ${fmtTok(last.ctx)} / ${limitStr}</span></div>`,
-      `<div class="ag-tt-ctx-stack" role="img"><span class="ag-tt-ctx-seg-instr" style="width:${instrBarPct.toFixed(1)}%"></span><span class="ag-tt-ctx-seg-conv ${ctxClass}" style="width:${convBarPct.toFixed(1)}%"></span></div>`,
+      `<div class="ag-tt-ctx-stack" role="img"><span class="ag-tt-ctx-seg-instr" style="width:${instrBarPct.toFixed(1)}%"></span><span class="ag-tt-ctx-seg-conv" style="width:${convBarPct.toFixed(1)}%"></span></div>`,
       hasBreakdown
         ? `<div class="ag-tt-ctx-legend"><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-instr"></i>Instructions &amp; tools <b>${fmtTok(instrTok)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-conv"></i>Conversation <b>${fmtTok(convTok)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-free"></i>Free <b>${fmtTok(freeTok)}</b></span></div>`
         : `<div class="ag-tt-ctx-legend"><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-conv"></i>Used <b>${fmtTok(last.ctx)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-free"></i>Free <b>${fmtTok(freeTok)}</b></span></div>`,
@@ -4441,7 +5079,7 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
 
     const ctxBreakdownSectionZh = [
       `<div class="ag-tt-hdr"><span>上下文窗口</span><span class="ag-tt-hdr-meta ag-tt-num-${ctxVolTier}">已用 ${clampedPct}% · ${fmtTok(last.ctx)} / ${limitStr}</span></div>`,
-      `<div class="ag-tt-ctx-stack" role="img"><span class="ag-tt-ctx-seg-instr" style="width:${instrBarPct.toFixed(1)}%"></span><span class="ag-tt-ctx-seg-conv ${ctxClass}" style="width:${convBarPct.toFixed(1)}%"></span></div>`,
+      `<div class="ag-tt-ctx-stack" role="img"><span class="ag-tt-ctx-seg-instr" style="width:${instrBarPct.toFixed(1)}%"></span><span class="ag-tt-ctx-seg-conv" style="width:${convBarPct.toFixed(1)}%"></span></div>`,
       hasBreakdown
         ? `<div class="ag-tt-ctx-legend"><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-instr"></i>指令与工具 <b>${fmtTok(instrTok)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-conv"></i>对话上下文 <b>${fmtTok(convTok)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-free"></i>剩余可用 <b>${fmtTok(freeTok)}</b></span></div>`
         : `<div class="ag-tt-ctx-legend"><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-conv"></i>当前已用 <b>${fmtTok(last.ctx)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-free"></i>剩余可用 <b>${fmtTok(freeTok)}</b></span></div>`,
@@ -6369,6 +7007,10 @@ function attachTarget(target, endpoint) {
             await send('Runtime.addBinding', { name: '__agSetDarkPreset' });
             await send('Runtime.addBinding', { name: '__agSetLightPreset' });
             await send('Runtime.addBinding', { name: '__agSetUiLang' });
+            await send('Runtime.addBinding', { name: '__agSetMetricsOfficialBtnEnabled' });
+            await send('Runtime.addBinding', { name: '__agSetQuotaBarEnabled' });
+            await send('Runtime.addBinding', { name: '__agSetTokenIconStyle' });
+            await send('Runtime.addBinding', { name: '__agQueryOfficialQuota' });
             await send('Runtime.addBinding', { name: '__agSyncHostThemeMode' });
             await send('Runtime.addBinding', { name: '__agOpenInBrowser' });
             await send('Runtime.addBinding', { name: '__agOpenInEditor' });
@@ -6638,6 +7280,59 @@ function attachTarget(target, endpoint) {
             if (persistedOk) {
               broadcastUiLangToTargets(normLang, target.id);
             }
+            return;
+          }
+          if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agSetMetricsOfficialBtnEnabled') {
+            if (!hostConfirmed || target.type !== 'page' || !activeConfig.enabled) {
+              return;
+            }
+            const wantEnabled = normalizeMetricsOfficialBtnEnabledValue(msg.params.payload);
+            const persistedOk = SAFE_MODE ? true : persistMetricsOfficialBtnEnabledToUserConfig(wantEnabled, true);
+            if (persistedOk) {
+              broadcastMetricsOfficialBtnEnabledToTargets(wantEnabled, target.id);
+            }
+            return;
+          }
+          if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agSetQuotaBarEnabled') {
+            if (!hostConfirmed || target.type !== 'page' || !activeConfig.enabled) {
+              return;
+            }
+            const wantEnabled = normalizeQuotaBarEnabledValue(msg.params.payload);
+            const persistedOk = SAFE_MODE ? true : persistQuotaBarEnabledToUserConfig(wantEnabled, true);
+            if (persistedOk) {
+              broadcastQuotaBarEnabledToTargets(wantEnabled, target.id);
+            }
+            return;
+          }
+          if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agSetTokenIconStyle') {
+            if (!hostConfirmed || target.type !== 'page' || !activeConfig.enabled) {
+              return;
+            }
+            const normStyle = normalizeTokenIconStyleValue(msg.params.payload);
+            const persistedOk = SAFE_MODE ? true : persistTokenIconStyleToUserConfig(normStyle, true);
+            if (persistedOk) {
+              broadcastTokenIconStyleToTargets(normStyle, target.id);
+            }
+            return;
+          }
+          if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agQueryOfficialQuota') {
+            if (!hostConfirmed || target.type !== 'page' || !activeConfig.enabled || activeConfig.modules?.quotaBar !== true) {
+              return;
+            }
+            const reqId = String(msg.params.payload || '');
+            void queryOfficialQuotaViaAgyCli().then((res) => {
+              const payload = Object.assign({ reqId }, res || { ok: false, errorCode: 'cli_error' });
+              const expr = `window.__ag_on_official_quota_result && window.__ag_on_official_quota_result(${JSON.stringify(payload)})`;
+              if (res && res.ok) {
+                for (const [, entry] of attachedTargets.entries()) {
+                  if (entry?.hostConfirmed && entry.send && entry.type !== 'iframe') {
+                    entry.send('Runtime.evaluate', { expression: expr, returnByValue: false }).catch(() => {});
+                  }
+                }
+              } else {
+                send('Runtime.evaluate', { expression: expr, returnByValue: false }).catch(() => {});
+              }
+            });
             return;
           }
           if (

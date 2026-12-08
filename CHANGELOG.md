@@ -4,6 +4,35 @@
 
 ---
 
+## [v6.3.10-macos-hardened] - 2026-12-08
+
+> **适用平台**：仅限 **macOS（`darwin`）**（Antigravity **`2.39.0+`** / `2.38.x` / `2.37.x` / `2.36.x` / `2.35.x` / `2.34.0+` 及 macOS Insiders `1.0.20261208+`，`minInsidersBuild: "20261101000000"`）  
+> **变更定位**：同步上游 [`Anarcadia/chuanban-antigravity-theme-patch`](https://github.com/Anarcadia/chuanban-antigravity-theme-patch) **`v6.3.4` ~ `v6.3.10`**（`fe9292d` ~ `bc32b75`，9 个提交）全部 macOS 适用与跨平台更新（完整保留 macOS-only 精简架构、零 `custom.js`、零 Amark 与运行时安全加固；上游 **`v6.3.6`（#75）已 100% 彻底移除 React Fiber 与私有配额 RPC `retrieveUserQuotaSummary` 改由官方公开 `agy usage --json` CLI 驱动**，侧栏实时配额卡片现已合规纳入且保持 `modules.quotaBar: false` 默认关闭；直接忽略全部 Windows / Linux / Amark 专属代码）
+
+### Added & Fixed（Antigravity `2.39.0+` / Insiders 全链路适配 + LaunchAgent LWCR 自愈 + 合规 CLI 侧栏配额卡片 + 插件设置分区 + Token Sidecar 实时主题联动 + `2,438` 条词典）
+- **全面适配 Antigravity `2.39.0+` / Insiders 与 `2,438` 条零冲突词典（`src/i18n/base-zh-CN.json` / `src/runtime/00-bootstrap.js` / `02-stylesheets.js` / `07-i18n-engine.js` / `08-context-menu.js` / `src/styles/01-typography-and-surfaces.css` / `02-composer-and-perf.css`，同步上游 `v6.3.4` ~ `v6.3.10` / #74 / #78）**：
+  - **`2.39.0+` / Insiders 漂移修复**：将新标签页按钮兜底选择器升级为大小写不敏感 `button[aria-label*="New tab" i]`；在 `00-bootstrap.js`、`07-i18n-engine.js` 与 `core/daemon.mjs` 配置迁移中同步将 4 个新增动态文本属性（`sidebar-agent-row-summary`、`conversation-hover-card-machine-name`、`mobile-deployment-name`、`breadcrumb-collapsible-label`）及 3 项新增设置行纳入免翻隔离；
+  - **词典零冲突扩充至 `2,438` 条（`+28` 条，0 大小写碰撞）**：补齐/重译 `/` 斜杠命令词条（#74，重译 3 条 + 新增 8 条）、Project / SSH 管理词条（#78，6 条）以及 `2.39+` / Insiders 新增与改写界面文案（`AI Credits`、`Guided model selection`、`Wake now`、`Relaunch`、`API Keys` 等 14 条）；
+  - **`/` 斜杠命令双行折行、内凹槽光影与原版字体栈补齐**：`02-stylesheets.js` + `02-composer-and-perf.css` 为 `/` 斜杠命令候选菜单启用清晰双行描述折行（#74）并新增内凹槽（Recessed Well Bevel）光影细节；`native` 原版配色模式 `--editor-font-family` 补齐 `Google Sans Code` 与 `PingFang SC`，并为胶囊/悬停卡/右键头补齐 CJK 回退字体栈。
+- **外观界面「插件设置」绿框分区、单色 Token 图标与底栏配额按钮开关（`src/runtime/05-settings-switcher.js` / `06-metrics-pill.js` / `08-context-menu.js` / `src/styles/03-settings-widgets.css` / `04-metrics-and-ctxmenu.css` / `core/daemon.mjs`，同步上游 `v6.3.5` ~ `v6.3.8` / #76）**：
+  - **统一收纳「插件设置 / Plugin Settings」绿框容器**：在「系统设置 → 外观界面」底部新增独立绿框分组，统一承接 **Token 统计图标样式（`tokenIconStyle`: `"monochrome"` 单色线条 / `"original"` 原色多彩，默认 `"monochrome"`，Issue #76）**、**底栏配额按钮开关（`modules.metricsOfficialBtn`，默认 `true`）**、**侧栏配额卡片开关（`modules.quotaBar`，默认 `false`）** 与底部版本/热升级行；所有开关均经 CDP 绑定通过 `0600` 原子写入落盘 `user/config.json` 并实时广播至所有窗口；
+  - **精简导航入口与胶囊触感微调**：移除设置导航栏早期冗余的 `Token 统计 ↗` 注入按钮及 450ms 轮询（保留 Antigravity 左侧扩展栏原生图标，热重载自动清理旧 `#ag-token-analytics-nav-btn`）；底栏融合胶囊支持通过 `modules.metricsOfficialBtn` 动态显隐官方配额按钮，新增悬停/按压/展开态触感反馈，并移除上下文条高水位红黄覆写色保持界面克制一致。
+- **合规重构后的「侧栏实时配额卡片」（默认关闭 `modules.quotaBar: false` · `src/runtime/08b-sidebar-quota.js` / `src/styles/05-sidebar-quota.css` / `core/daemon.mjs` / `install.mjs`，同步上游 `v6.3.6` #75 / `v6.3.8` ~ `v6.3.10` #80 / #81）**：
+  - **100% 剔除私有配额 RPC，全面改由官方公开 CLI `agy usage --json` 驱动（#75）**：上游 `v6.3.6` 彻底移除了早先 `v6.3.2` 遍历 React Fiber 树与调用内部 `cloudCodeService.retrieveUserQuotaSummary` / `authService` 的不合规路径，改由守护进程经无 Shell `execFile` 调用官方公开命令 `agy usage --json`（经 CDP 绑定 `__agQueryOfficialQuota` 回传，仅手动点击/悬停卡片触发，`15s`/`30s` 冷却防抖，零后台轮询）；本仓在逐行安全审计后合规纳入并默认保持关闭（可在外观界面「插件设置」一键启用）；
+  - **2.39+ 侧栏行容器自适应、Card Fade 视觉修复与旧 CSS 试验块安全清理（#80 / #81）**：自动跳过 `2.39+` / Insiders `flex items-center min-w-0` 水平包裹层挂载至外层垂直 `flex-col` 容器（支持热升级迁移与 `ResizeObserver` 窄栏紧凑模式）；补全卡片悬停光脊与按压态选择器特异性守卫（F-W6310-2）；`install` 自动以 `0700`/`0600` 备份并清理 `user/custom.css` 中早期遗留的旧配额试验块，守护进程同步在内存中静默过滤防冲突（仅作用于 `user/custom.css`，完整保留用户自写 CSS，零裸 `log()` 调用）。
+- **根治「Token 统计」Sidecar 连续切换主题失效与内联样式污染（`plugins/chuanban-token-analytics/sidecars/token_analytics/{app.js,styles.css,quota_cli.mjs}` / `src/runtime/04-preset-state.js` / `00-bootstrap.js`，同步上游 `v6.3.4` ~ `v6.3.8` / #71）**：
+  - 完整升级 Sidecar 色彩解析器支持 CSS Color 4 `oklch()` / `oklab()` / `lab()` / `lch()` / `color()` 与 Canvas 亮度计算，在 `styles.css` 补全 `[data-theme="dark"]` 兜底表面色令牌与 `html, body` `!important` 覆盖保护；
+  - 宿主通过私有消息 `ag-sidecar-theme` 与晚挂载握手 `ag-sidecar-theme-request` 在昼夜切换、同极性预设切换及 `enabled: false` 卸载复位时实时推送并清理变量（严格校验 `event.source === window.parent`、拦截 `url(...)` 与零透明值且不触发官方 `/preload.js` 报错）；`quota_cli.mjs` 补充 `stdoutIsJson` 守卫与额外 `cli_outdated` 识别短语。
+- **macOS LaunchAgent LWCR / `78: EX_CONFIG` 自动自愈与重启前目标预检（`install.mjs`，同步上游 `v6.3.9` #79）**：
+  - 针对 Homebrew 就地升级 `node` 后软链二进制签名变更导致 launchd 缓存 LWCR cdhash 失效（`spawn failed` / `last exit code = 78: EX_CONFIG` / `needs LWCR update`）且 `kickstart -k` 无法恢复的顽疾，新增 `parseDarwinLaunchctlPrint()`、`ensureDarwinLaunchAgentRunning()` 与 `inspectDarwinLaunchAgent()`：在 `registerSystemService()` 与 `runRollback()` 中确认进程真正存活（废弃 `.loaded` 假阳性兜底），一旦探测到失效自动执行 `bootout` → `bootstrap` 自愈；`doctor` 新增 `launchAgent` 诊断段并在 `spawnFailed` 时如实报错并给出修复命令；
+  - `executeClientRelaunchCore()` 将目标 `.app` 解析与存在性预检前移至停进程之前，防止目标缺失时误杀运行中的 Antigravity；同步新增 5 套自动化回归校验脚本（`verify-darwin-launchagent.mjs`、`verify-insiders-239-drift.mjs`、`verify-legacy-quota-cleanup.mjs`、`verify-sidebar-quota-mount.mjs`、`verify-token-analytics-theme-sync.mjs`）。
+
+### Security & Ignored（严守 macOS-only、零 Amark 与运行时安全红线）
+- **侧栏配额卡片合规性闭环**：确认 `src/runtime/08b-sidebar-quota.js` 与 `core/daemon.mjs` 100% 不含 `retrieveUserQuotaSummary` / `cloudCodeService` / `authService` / React Fiber 配额窃取，仅在用户主动开启 `modules.quotaBar: true` 并手动点击/悬停时通过无 Shell `execFile` 调用官方公开 `agy usage --json` CLI；额外清理了上游遗留的死代码 `normalizeAccountInfo` 及注释中对 `user/custom.js` 的描述。
+- **严格排除全部 Windows / Linux / Amark 专属代码并保持安全基线**：直接忽略上游 `v6.3.4` ~ `v6.3.10` 中全部 Windows / Win32 变更（#70 自定义盘符 `Antigravity.exe` 发现、`--app-exe`、`WIN32_HOST_EXE_*`、`patchWin32TokenSidecarCommand`、`verify-win32-host-exe.mjs` 等）与全部 Amark 变更（图标样式、`_host_theme_state.json`、`SKILL.md` Amark 引导与自动发送桥接）；持续保持 Fail-Closed `core/manifest.json` SHA-256 强校验（`version: "6.3.10"`, `platform: "darwin"`, `minInsidersBuild: "20261101000000"`）、本仓 GitHub Releases 隔离热升级、零 `user/custom.js` / `new Function` / `window.__AG_PATCH_CTX__`、`0700`/`0600` 属主独占权限收敛与 `--no-service` 无常驻模式。
+
+---
+
 ## [v6.3.3-macos-hardened] - 2026-12-04
 
 > **适用平台**：仅限 **macOS（`darwin`）**（Antigravity **`2.38.0+`** / `2.37.0+` / `2.36.0+` / `2.35.x` / `2.34.0+` 及 macOS Insiders `1.0.20261101+`，`minInsidersBuild: "20261101000000"`）  

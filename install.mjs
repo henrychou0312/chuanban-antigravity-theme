@@ -305,7 +305,7 @@ function buildManifest(baseDir = __dirname) {
       bytes: stat.size
     };
   }
-  const targetVersion = '6.3.3';
+  const targetVersion = '6.3.10';
   const daemonSrc = fs.readFileSync(path.join(coreDir, 'daemon.mjs'), 'utf8');
   const escapedTargetVer = targetVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   if (!new RegExp(`-v${escapedTargetVer}(?:-en)?['"]`).test(daemonSrc)) {
@@ -1212,9 +1212,9 @@ function ensureCdpLaunchers(channel = 'auto', options = {}) {
         '  <key>CFBundlePackageType</key>',
         '  <string>APPL</string>',
         '  <key>CFBundleShortVersionString</key>',
-        '  <string>6.3.3</string>',
+        '  <string>6.3.10</string>',
         '  <key>CFBundleVersion</key>',
-        '  <string>633</string>',
+        '  <string>6310</string>',
         ...(iconBase ? ['  <key>CFBundleIconFile</key>', `  <string>${iconBase}</string>`] : []),
         '  <key>LSMinimumSystemVersion</key>',
         '  <string>12.0</string>',
@@ -1275,6 +1275,186 @@ function removeCdpLaunchers() {
     } catch {}
   }
   return removed;
+}
+
+function parseDarwinLaunchctlPrint(exitCode, stdout) {
+  const out = String(stdout || '');
+  if (exitCode !== 0) {
+    return {
+      loaded: false,
+      running: false,
+      pid: null,
+      state: null,
+      jobState: null,
+      lastExitCode: null,
+      needsLwcrUpdate: false,
+      spawnFailed: false
+    };
+  }
+  const pidMatch = out.match(/^\s*pid\s*=\s*(\d+)\b/im);
+  const pid = pidMatch ? parseInt(pidMatch[1], 10) : null;
+  const stateMatch = out.match(/^\s*state\s*=\s*(.+)$/im);
+  const state = stateMatch ? stateMatch[1].trim() : null;
+  const jobStateMatch = out.match(/^\s*job state\s*=\s*(.+)$/im);
+  const jobState = jobStateMatch ? jobStateMatch[1].trim() : null;
+  const exitMatch = out.match(/^\s*last exit code\s*=\s*(\d+)\b/im);
+  const lastExitCode = exitMatch ? parseInt(exitMatch[1], 10) : null;
+  const needsLwcrUpdate = /\bneeds LWCR update\b/i.test(out);
+  const activeJobRunning = Boolean(pid && pid > 0 && jobState && /\brunning\b/i.test(jobState));
+  const spawnFailed = Boolean(
+    (jobState && /spawn failed/i.test(jobState)) ||
+    needsLwcrUpdate ||
+    (!activeJobRunning && lastExitCode === 78)
+  );
+  const running = Boolean(pid && pid > 0 && !spawnFailed);
+  return {
+    loaded: true,
+    running,
+    pid,
+    state,
+    jobState,
+    lastExitCode,
+    needsLwcrUpdate,
+    spawnFailed
+  };
+}
+
+function queryDarwinLaunchAgentState(domainTarget, spawnFn = spawnSync) {
+  try {
+    const r = spawnFn('launchctl', ['print', domainTarget], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    return parseDarwinLaunchctlPrint(r.status, r.stdout);
+  } catch {
+    return parseDarwinLaunchctlPrint(1, '');
+  }
+}
+
+function resolveDarwinLaunchAgentTarget(launchAgentsDir = path.join(os.homedir(), 'Library', 'LaunchAgents')) {
+  const existingCustomFontPlist = path.join(launchAgentsDir, 'com.antigravity.customfont.plist');
+  const themePlist = path.join(launchAgentsDir, 'com.antigravity.theme.plist');
+  const customExists = fs.existsSync(existingCustomFontPlist);
+  const activePlist = customExists ? existingCustomFontPlist : themePlist;
+  const label = path.basename(activePlist, '.plist');
+  const uid = process.getuid ? process.getuid() : 501;
+  return {
+    launchAgentsDir,
+    activePlist,
+    exists: customExists || fs.existsSync(themePlist),
+    label,
+    uid,
+    domainTarget: `gui/${uid}/${label}`
+  };
+}
+
+function sleepDarwinLaunchMs(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {}
+}
+
+/**
+ * Ensure a macOS LaunchAgent is running cleanly. When Homebrew upgrades `node`
+ * behind a stable symlink (e.g. `/opt/homebrew/bin/node`), the plist stays
+ * unchanged while launchd's cached LWCR cdhash turns stale (`78: EX_CONFIG` /
+ * `spawn failed`), which `kickstart -k` alone cannot heal.
+ */
+function ensureDarwinLaunchAgentRunning({
+  uid,
+  label,
+  plistPath,
+  forceRebootstrap = false,
+  queryState = queryDarwinLaunchAgentState,
+  spawnLaunchctl = (args) => spawnSync('launchctl', args, { stdio: 'ignore' }),
+  sleep = sleepDarwinLaunchMs
+}) {
+  const domainTarget = `gui/${uid}/${label}`;
+  const pollUntilSettled = (previousPid = null, maxAttempts = 10) => {
+    let latest = queryState(domainTarget);
+    for (let i = 0; i < maxAttempts; i++) {
+      if (latest.spawnFailed) return latest;
+      if (latest.running && (previousPid == null || latest.pid !== previousPid)) {
+        return latest;
+      }
+      sleep(80);
+      latest = queryState(domainTarget);
+    }
+    return latest;
+  };
+
+  const runRebootstrap = () => {
+    if (queryState(domainTarget).loaded) {
+      spawnLaunchctl(['bootout', domainTarget]);
+      for (let i = 0; i < 20 && queryState(domainTarget).loaded; i++) {
+        sleep(100);
+      }
+    }
+    for (let i = 0; i < 6; i++) {
+      if (!queryState(domainTarget).loaded) {
+        const bootRes = spawnLaunchctl(['bootstrap', `gui/${uid}`, plistPath]);
+        if (bootRes && bootRes.status !== 0 && !queryState(domainTarget).loaded) {
+          spawnLaunchctl(['load', '-w', plistPath]);
+        }
+      }
+      if (queryState(domainTarget).loaded) break;
+      sleep(120);
+    }
+    // RunAtLoad=true usually spawns the fresh daemon immediately upon bootstrap;
+    // check briefly before issuing an extra `kickstart -k` so we don't needlessly kill it.
+    const afterBoot = pollUntilSettled(null, 4);
+    if (afterBoot.running) {
+      return afterBoot;
+    }
+    spawnLaunchctl(['kickstart', '-k', domainTarget]);
+    return pollUntilSettled(afterBoot.pid);
+  };
+
+  const initial = queryState(domainTarget);
+  if (forceRebootstrap || !initial.loaded || initial.spawnFailed || !initial.running) {
+    const finalState = runRebootstrap();
+    return { ...finalState, rebootstrapped: true };
+  }
+
+  // Fast path: plist unchanged and service already running; kickstart and verify the new
+  // process spawned cleanly rather than hitting LWCR/EX_CONFIG (78) behind a symlink.
+  spawnLaunchctl(['kickstart', '-k', domainTarget]);
+  const afterKickstart = pollUntilSettled(initial.pid);
+  if (afterKickstart.running) {
+    return { ...afterKickstart, rebootstrapped: false };
+  }
+
+  const finalState = runRebootstrap();
+  return { ...finalState, rebootstrapped: true };
+}
+
+function inspectDarwinLaunchAgent(targetDir) {
+  const target = resolveDarwinLaunchAgentTarget();
+  if (!target.exists) {
+    return {
+      registered: false,
+      running: false,
+      label: target.label,
+      plistPath: target.activePlist,
+      warning: null
+    };
+  }
+  const st = queryDarwinLaunchAgentState(target.domainTarget);
+  const installScriptPath = path.join(targetDir || resolveDefaultTargetDir(), 'install.mjs');
+  const warning = st.spawnFailed
+    ? `LaunchAgent ${target.label} 启动失败（lastExitCode=${st.lastExitCode ?? 'unknown'}${st.needsLwcrUpdate ? ', needs LWCR update' : ''}），可能因 Node 升级变更签名哈希所致；请执行 node "${installScriptPath}" install 重新引导服务`
+    : !st.loaded
+    ? `LaunchAgent ${target.label} 尚未加载；请执行 node "${installScriptPath}" install`
+    : !st.running
+    ? `LaunchAgent ${target.label} 已加载但当前未运行（lastExitCode=${st.lastExitCode ?? 'none'}）`
+    : null;
+  return {
+    registered: true,
+    label: target.label,
+    plistPath: target.activePlist,
+    ...st,
+    warning
+  };
 }
 
 function buildFontReport(env) {
@@ -1458,9 +1638,10 @@ async function runDoctor() {
 
   const fontsReport = buildFontReport(env);
   const launcherMode = env.launcherInstalled ? 'optional-launcher-app' : 'single-icon-m2-relay';
+  const launchAgent = inspectDarwinLaunchAgent(targetDir);
 
   const report = {
-    ok: Boolean(env.nodeBasicOk && integrity.ok && !cdpMissingFlag),
+    ok: Boolean(env.nodeBasicOk && integrity.ok && !cdpMissingFlag && (isCustomSandboxTarget || !launchAgent || !launchAgent.spawnFailed)),
     node: {
       version: env.nodeVer,
       execPath: process.execPath,
@@ -1489,6 +1670,7 @@ async function runDoctor() {
     },
     officialPlugins: inspectBundledOfficialPlugins(targetDir),
     contextUsageIndicator: inspectHostContextUsageIndicatorState(targetDir),
+    launchAgent,
     update: buildDoctorUpdateSection(targetDir, env),
     liveWindow: live
   };
@@ -2204,10 +2386,9 @@ function hasInstalledLaunchAgent() {
 }
 
 function registerSystemService(wrapperDaemon, targetDir) {
-  const home = os.homedir();
   const serviceNodeExec = resolveStableNodeExecPath();
-  const launchAgentsDir = path.join(home, 'Library', 'LaunchAgents');
-  fs.mkdirSync(launchAgentsDir, { recursive: true });
+  const target = resolveDarwinLaunchAgentTarget();
+  fs.mkdirSync(target.launchAgentsDir, { recursive: true });
   const logsDir = path.join(targetDir, 'logs');
   fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
   try {
@@ -2215,10 +2396,8 @@ function registerSystemService(wrapperDaemon, targetDir) {
   } catch {}
   const stdoutLog = path.join(logsDir, 'daemon.log');
   const stderrLog = path.join(logsDir, 'daemon.err');
-  const existingCustomFontPlist = path.join(launchAgentsDir, 'com.antigravity.customfont.plist');
-  const themePlist = path.join(launchAgentsDir, 'com.antigravity.theme.plist');
-  const activePlist = fs.existsSync(existingCustomFontPlist) ? existingCustomFontPlist : themePlist;
-  const label = path.basename(activePlist, '.plist');
+  const activePlist = target.activePlist;
+  const label = target.label;
 
   const plistContent = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -2260,49 +2439,29 @@ function registerSystemService(wrapperDaemon, targetDir) {
     } catch {}
   }
 
-  const uid = process.getuid ? process.getuid() : 501;
-  const domainTarget = `gui/${uid}/${label}`;
-  const queryServiceState = () => {
-    const r = spawnSync('launchctl', ['print', domainTarget], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    const out = String(r.stdout || '');
-    return { loaded: r.status === 0, running: r.status === 0 && /\bpid\s*=\s*\d+/i.test(out) };
-  };
-
-  let runningNow = false;
+  let finalState = { running: false, pid: null, spawnFailed: false, lastExitCode: null, needsLwcrUpdate: false, rebootstrapped: false };
   try {
-    const initial = queryServiceState();
-    if (initial.loaded && !plistChanged) {
-      spawnSync('launchctl', ['kickstart', '-k', domainTarget], { stdio: 'ignore' });
-    } else {
-      if (initial.loaded) {
-        spawnSync('launchctl', ['bootout', domainTarget], { stdio: 'ignore' });
-        for (let i = 0; i < 20 && queryServiceState().loaded; i++) {
-          sleepSync(100);
-        }
-      }
-      for (let i = 0; i < 6; i++) {
-        if (!queryServiceState().loaded) {
-          const bootRes = spawnSync('launchctl', ['bootstrap', `gui/${uid}`, activePlist], { stdio: 'ignore' });
-          if (bootRes.status !== 0 && !queryServiceState().loaded) {
-            spawnSync('launchctl', ['load', '-w', activePlist], { stdio: 'ignore' });
-          }
-        }
-        if (queryServiceState().loaded) break;
-        sleepSync(120);
-      }
-      spawnSync('launchctl', ['kickstart', '-k', domainTarget], { stdio: 'ignore' });
-    }
-    for (let i = 0; i < 5; i++) {
-      const st = queryServiceState();
-      if (st.running) {
-        runningNow = true;
-        break;
-      }
-      sleepSync(60);
-    }
-    if (!runningNow) runningNow = queryServiceState().loaded;
+    finalState = ensureDarwinLaunchAgentRunning({
+      uid: target.uid,
+      label,
+      plistPath: activePlist,
+      forceRebootstrap: plistChanged
+    });
   } catch {}
-  return { platform: 'darwin', serviceFile: activePlist, label, nodeExec: serviceNodeExec, runningNow };
+  const runningNow = Boolean(finalState.running);
+  const serviceWarning = !runningNow
+    ? `LaunchAgent ${label} failed to stay running after registration (${finalState.spawnFailed ? `spawnFailed, lastExitCode=${finalState.lastExitCode ?? 'unknown'}${finalState.needsLwcrUpdate ? ', needs LWCR update' : ''}` : `loaded=${Boolean(finalState.loaded)}, lastExitCode=${finalState.lastExitCode ?? 'none'}`}).`
+    : null;
+  return {
+    platform: 'darwin',
+    serviceFile: activePlist,
+    label,
+    nodeExec: serviceNodeExec,
+    runningNow,
+    ...(finalState.pid ? { pid: finalState.pid } : {}),
+    ...(finalState.rebootstrapped ? { rebootstrapped: true } : {}),
+    ...(serviceWarning ? { serviceWarning, spawnFailed: Boolean(finalState.spawnFailed), lastExitCode: finalState.lastExitCode ?? null } : {})
+  };
 }
 
 async function runInstall() {
@@ -2406,6 +2565,9 @@ async function runInstall() {
     }
   }
 
+  // 安全迁移清理内置配额卡之前在 user/custom.css 中遗留的本补丁试验块（仅匹配精确标记，先备份再剥离，100% 保留用户自写样式）
+  const legacyQuotaUserCleanup = migrateLegacyChuanbanQuotaUserBlocks(targetUser, backupsDir);
+
   // 更新 user/config.json（仅在显式传入 CLI 参数或首次初始化时更新对应字段，保留用户自定义）
   const userConfigPath = path.join(targetUser, 'config.json');
   let currentCfg = {};
@@ -2439,6 +2601,9 @@ async function runInstall() {
   } else if (!currentCfg.darkPreset) {
     currentCfg.darkPreset = 'onyx';
   }
+  if (currentCfg.tokenIconStyle !== 'monochrome' && currentCfg.tokenIconStyle !== 'original') {
+    currentCfg.tokenIconStyle = 'monochrome';
+  }
   currentCfg.installedLocale = 'zh-CN';
   if ('fontMode' in currentCfg) {
     delete currentCfg.fontMode;
@@ -2449,6 +2614,7 @@ async function runInstall() {
   for (const modKey of [
     'i18n',
     'metrics',
+    'metricsOfficialBtn',
     'tokenAnalytics',
     'perfShield',
     'composerWaxSeal',
@@ -2463,6 +2629,9 @@ async function runInstall() {
     if (typeof currentCfg.modules[modKey] !== 'boolean') {
       currentCfg.modules[modKey] = true;
     }
+  }
+  if (typeof currentCfg.modules.quotaBar !== 'boolean') {
+    currentCfg.modules.quotaBar = false;
   }
   delete currentCfg.modules.customJs;
   // 自动清理早期版本遗留在 user/config.json 中的出厂默认 selectors，确保后续升级由 core/runtime.js 统一托管
@@ -2482,7 +2651,9 @@ async function runInstall() {
     }
   }
   if (canWriteUserCfg) {
-    writePrivateFileSync(userConfigPath, JSON.stringify(currentCfg, null, 2) + '\n', 'utf8', 0o600);
+    const tmpCfgPath = `${userConfigPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    writePrivateFileSync(tmpCfgPath, JSON.stringify(currentCfg, null, 2) + '\n', 'utf8', 0o600);
+    fs.renameSync(tmpCfgPath, userConfigPath);
   }
 
   const officialPluginsStatus = syncBundledOfficialPlugins(__dirname, targetDir, {
@@ -2632,6 +2803,9 @@ async function runInstall() {
 
   const fontsReport = buildFontReport(postEnv);
   const warnings = [];
+  if (!isCustomSandboxTarget && serviceInfo && typeof serviceInfo === 'object' && serviceInfo.serviceWarning) {
+    warnings.push(serviceInfo.serviceWarning);
+  }
   if (!fontsReport.allRequiredInstalled) {
     warnings.push(
       `Missing required fonts (${fontsReport.missing.join('; ')}). Run: node ${JSON.stringify(path.join(targetDir, 'install.mjs'))} install-fonts --auto-download`
@@ -2646,6 +2820,7 @@ async function runInstall() {
         backupCreated,
         userSynced: syncUser,
         userBackupCreated,
+        legacyQuotaUserCleanup,
         argvStatus,
         launcherStatus,
         officialPluginsStatus,
@@ -2670,6 +2845,98 @@ async function runInstall() {
       `\n[WARN] Missing fonts detected: ${fontsReport.missing.join(' | ')}\n       Auto-download & install: node ${JSON.stringify(path.join(targetDir, 'install.mjs'))} install-fonts --auto-download`
     );
   }
+}
+
+function stripLegacyMarkedBlocks(content, startMarker, endMarker) {
+  let out = String(content || '');
+  let removedCount = 0;
+  let searchFrom = 0;
+  while (true) {
+    const startIdx = out.indexOf(startMarker, searchFrom);
+    if (startIdx === -1) break;
+    const endIdx = out.indexOf(endMarker, startIdx + startMarker.length);
+    if (endIdx === -1) break;
+    let cutStart = startIdx;
+    while (cutStart > 0 && (out[cutStart - 1] === ' ' || out[cutStart - 1] === '\t')) cutStart -= 1;
+    let cutEnd = endIdx + endMarker.length;
+    while (cutEnd < out.length && (out[cutEnd] === '\r' || out[cutEnd] === '\n')) cutEnd += 1;
+    out = out.slice(0, cutStart) + out.slice(cutEnd);
+    removedCount += 1;
+    searchFrom = cutStart;
+  }
+  if (removedCount > 0) {
+    out = out.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
+  }
+  return { content: out, removedCount };
+}
+
+function migrateLegacyChuanbanQuotaUserBlocks(targetUserDir, backupsDir) {
+  const result = { cleaned: false, backupDir: null, files: [] };
+  if (!targetUserDir || !fs.existsSync(targetUserDir)) return result;
+
+  const specs = [
+    {
+      filename: 'custom.css',
+      markers: [
+        ['/* __CHUANBAN_GHANG_MANUAL_QUOTA_CSS_START__ */', '/* __CHUANBAN_GHANG_MANUAL_QUOTA_CSS_END__ */'],
+        ['/* __CHUANBAN_PRISM_TACTILE_OVERRIDE_START__ */', '/* __CHUANBAN_PRISM_TACTILE_OVERRIDE_END__ */'],
+        ['/* __AG_PLUGIN_QUOTA_BAR_START__ */', '/* __AG_PLUGIN_QUOTA_BAR_END__ */']
+      ]
+    }
+  ];
+
+  const pending = [];
+  for (const spec of specs) {
+    const filePath = path.join(targetUserDir, spec.filename);
+    if (!fs.existsSync(filePath)) continue;
+    let orig = '';
+    try {
+      orig = fs.readFileSync(filePath, 'utf8');
+    } catch {
+      continue;
+    }
+    let next = orig;
+    let totalRemoved = 0;
+    for (const [startMarker, endMarker] of spec.markers) {
+      const stripped = stripLegacyMarkedBlocks(next, startMarker, endMarker);
+      next = stripped.content;
+      totalRemoved += stripped.removedCount;
+    }
+    if (totalRemoved > 0 && next !== orig) {
+      pending.push({ filename: spec.filename, filePath, orig, next, removedBlocks: totalRemoved });
+    }
+  }
+
+  if (pending.length === 0) return result;
+
+  let backupDir = null;
+  if (backupsDir) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-') + '-legacy-quota-user';
+    backupDir = path.join(backupsDir, stamp);
+    fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(backupDir, 0o700);
+    } catch {}
+  }
+
+  for (const item of pending) {
+    if (backupDir) {
+      writePrivateFileSync(path.join(backupDir, item.filename), item.orig, 'utf8', 0o600);
+    }
+    const tmpPath = `${item.filePath}.tmp.${process.pid}.${Date.now()}`;
+    writePrivateFileSync(tmpPath, item.next, 'utf8', 0o600);
+    fs.renameSync(tmpPath, item.filePath);
+    result.files.push({
+      file: item.filename,
+      removedBlocks: item.removedBlocks,
+      bytesBefore: Buffer.byteLength(item.orig, 'utf8'),
+      bytesAfter: Buffer.byteLength(item.next, 'utf8')
+    });
+  }
+
+  result.cleaned = true;
+  result.backupDir = backupDir;
+  return result;
 }
 
 function hasRecentActiveConversationWal(channel = 'auto', windowSec = 15) {
@@ -3101,13 +3368,38 @@ async function executeClientRelaunchCore({
   const procsToStop = hostBefore.runningProcesses;
   const home = os.homedir();
 
+  let launchTarget = procsToStop[0] ? { ...procsToStop[0] } : null;
+  if (!launchTarget) {
+    const appPath =
+      channel === 'insiders'
+        ? ['/Applications/Antigravity - Insiders.app', path.join(home, 'Applications/Antigravity - Insiders.app')].find(
+            (p) => fs.existsSync(p)
+          ) || '/Applications/Antigravity - Insiders.app'
+        : ['/Applications/Antigravity.app', path.join(home, 'Applications/Antigravity.app')].find((p) =>
+            fs.existsSync(p)
+          ) || '/Applications/Antigravity.app';
+    launchTarget = { channel: channel === 'insiders' ? 'insiders' : 'stable', appPath };
+  }
+
+  // CRITICAL pre-flight guard: verify target .app bundle BEFORE stopping any running Antigravity process!
+  if (!launchTarget.appPath || !fs.existsSync(launchTarget.appPath)) {
+    return {
+      ok: false,
+      exitCode: 1,
+      reason: 'app_not_found',
+      channel: launchTarget.channel || channel,
+      appPath: launchTarget.appPath || null,
+      hint: 'Could not locate Antigravity.app on disk to relaunch.'
+    };
+  }
+
   // 写入防重入冷却锁，告知后台守护进程 M2 本次为主动接力重启（按通道隔离且保留其他通道及历史熔断状态）
   const guardFile = path.join(os.tmpdir(), 'ag-cdp-relaunch-guard.json');
   try {
     const prevGuard = fs.existsSync(guardFile) ? JSON.parse(fs.readFileSync(guardFile, 'utf8')) : {};
     const prevHandled = Array.isArray(prevGuard.handledPids) ? prevGuard.handledPids : [];
     const relaunchNowMs = Date.now();
-    const targetCh = procsToStop[0]?.channel || (channel === 'insiders' ? 'insiders' : 'stable');
+    const targetCh = launchTarget.channel || (channel === 'insiders' ? 'insiders' : 'stable');
     const prevByChannel =
       prevGuard && typeof prevGuard.byChannel === 'object' && !Array.isArray(prevGuard.byChannel)
         ? { ...prevGuard.byChannel }
@@ -3139,19 +3431,6 @@ async function executeClientRelaunchCore({
       0o600
     );
   } catch {}
-
-  let launchTarget = procsToStop[0] || null;
-  if (!launchTarget) {
-    const appPath =
-      channel === 'insiders'
-        ? ['/Applications/Antigravity - Insiders.app', path.join(home, 'Applications/Antigravity - Insiders.app')].find(
-            (p) => fs.existsSync(p)
-          ) || '/Applications/Antigravity - Insiders.app'
-        : ['/Applications/Antigravity.app', path.join(home, 'Applications/Antigravity.app')].find((p) =>
-            fs.existsSync(p)
-          ) || '/Applications/Antigravity.app';
-    launchTarget = { channel: channel === 'insiders' ? 'insiders' : 'stable', appPath };
-  }
 
   const relaunchPlan = buildRelaunchPlan(launchTarget.cmd, launchTarget);
 
@@ -3330,9 +3609,19 @@ async function runRollback() {
   const realDaemon = path.join(targetCore, 'daemon.mjs');
   if (!isCustomSandboxTarget) {
     if (!skipServiceRestart && hasInstalledLaunchAgent()) {
-      const uid = process.getuid ? process.getuid() : 501;
       try {
-        execSync(`launchctl kickstart -k gui/${uid}/com.antigravity.customfont 2>/dev/null || launchctl kickstart -k gui/${uid}/com.antigravity.theme 2>/dev/null || true`);
+        const target = resolveDarwinLaunchAgentTarget();
+        if (target.exists) {
+          ensureDarwinLaunchAgentRunning({
+            uid: target.uid,
+            label: target.label,
+            plistPath: target.activePlist
+          });
+        } else {
+          execSync(
+            `launchctl kickstart -k gui/${target.uid}/com.antigravity.customfont 2>/dev/null || launchctl kickstart -k gui/${target.uid}/com.antigravity.theme 2>/dev/null || true`
+          );
+        }
       } catch {}
     }
     spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', realDaemon, '--once'], {
