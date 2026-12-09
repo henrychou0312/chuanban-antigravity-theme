@@ -4,6 +4,28 @@
 
 ---
 
+## [v6.3.10-macos-slim] - 2026-12-09
+
+> **适用平台**：仅限 **macOS（`darwin`）**（Antigravity **`2.39.0+`** ~ `2.34.0+` 及 macOS Insiders `1.0.20261208+`）  
+> **变更定位**：仓库代码精简与运行时内存占用深度优化（完整保留全部 8 套 SSoT 主题、多源字体下载器、2,438 条汉化、Token 统计 Sidecar、底栏指标胶囊、自定义右键菜单、默认关闭的官方 CLI 侧栏配额卡片、LaunchAgent LWCR 自愈与全部安全加固红线；同时确认 Antigravity 划词浮窗 `引用 ⌘L | 支线提问 ⌘E` 为官方客户端原生能力，本补丁仅作中文翻译予以保留）。
+
+### Slimmed & Optimized（代码瘦身 `-11,190` 行 · 运行时载荷与内存全面减负）
+- **移除在线自更新与发行打包子系统（更新统一走 `git pull && node install.mjs install`）**：
+  - 彻底移除 `install.mjs upgrade`、`install.mjs pack`、后台 24h 在线更新检测与定时轮询、`__agUpdateAction` CDP 绑定、外观设置页版本更新行/抽屉/红点（`src/runtime/05-settings-switcher.js` / `src/styles/03-settings-widgets.css` / `00-bootstrap.js` / `04-preset-state.js` / `user/config.json`）、以及 `scripts/verify-step4-upgrade.mjs` 与 `scripts/verify-insiders-update.mjs`；
+  - 清理 `src/runtime/08-context-menu.js` 中 `v6.3.8` 后已无任何调用方的死代码 `openTokenAnalyticsInAuxPane`（保留旧版 `#ag-token-analytics-nav-btn` 清理）；
+  - 核心文件瘦身：`install.mjs` **`-30.5%`**（`5,808 → 4,037` 行）、`core/runtime.js` **`-22.6%`**（`620.5 → 480.2 KB`）、`core/daemon.mjs` **`-18.2%`**（`8,699 → 7,115` 行）、仓库追踪代码总计净减 **`11,190` 行**。
+- **构建期预编译与无损压缩（`scripts/lib-css-optimize.mjs` / `scripts/build.mjs`）**：
+  - 将原先常驻在 `core/daemon.mjs` 运行期执行的 `optimizeCssForBlinkBuckets()`（~555 行）整体前移至构建期，并叠加保留全部 `/* __AG_* */` 哨兵且避免误插空白的无损 CSS 压缩器，消除守护进程启动/重载时的 CSS 解析 CPU 与堆峰值；
+  - `core/i18n.json` 改为紧凑 JSON 输出（`150.8 → 141.2 KB`，`-6.3%`）；`scripts/build.mjs` 新增模板字符串与正则字面量安全的 `compactRuntimeJs()` 剥离缩进与纯注释行并经 `vm.Script` 双重校验。
+- **渲染进程、守护进程与 Sidecar 运行时内存占用优化与热切换加固**：
+  - **按模块开关与目标类型动态裁剪注入载荷**：`core/daemon.mjs` 在默认 `modules.quotaBar: false` 时直接剥离 `08b-sidebar-quota.js` 与 `05-sidebar-quota.css`（外观界面实时开启时经 `cachedBundleQuotaBar` 状态追踪自动重建并热重注，零重启生效；同时修复外观页开关回调对 `MODULES` 闭包的陈旧引用，连续多次热切绝不卡死）；`modules.metrics: false` 时剥离 `06-metrics-pill.js` 并以 `sqliteLoadState = 'idle'` 延迟跳过 `node:sqlite`（不影响 `tokenAnalytics`，热开启 `metrics: true` 时在 `sync()` 内按需动态加载并自动重建）；Swarm 子 `iframe` 切掉 `/* __AG_WIDGETS_CSS_START__ */` 之后的全部组件 CSS 并剥离 5 个主窗专属 JS 模块（`data-ag-page-type="plugin"` 与 `perfShield` `data-ag-window-hidden` 监听前移至 `02-stylesheets.js`，确保裁剪 `06-metrics-pill.js` 后 Swarm 排版与后台省电仍 100% 生效；热关闭 `metrics` 时完整清理 `__ag_metrics_route_watcher` 定时器与全部全局闭包钩子）；
+  - **实测单窗口/子帧注入载荷缩减**：默认主窗口 **`939.4 → 641.0 KB（-31.8%）`**，关闭底栏指标主窗口 **`-37.4%`**，每个 Swarm 子 `iframe` **`865.3 → 437.1 KB（-49.5%）`**；
+  - **渲染进程 V8 闭包与字典内存释放**：`src/runtime/02-stylesheets.js` 在 `<style>` 挂载后于 IIFE 内立即置空 `boot.cssText` 与 `boot.customCss`，不再在顶层闭包中常驻 ~150 KB+ 样式源码；`src/runtime/07-i18n-engine.js` 复制词典后立即释放 `boot.i18nDict = null`，并将 `DICT_APOS` 与 `DICT_CI` 二级索引改为首次精确命中失败时按需懒构建；
+  - **守护进程常驻堆收敛（`-64.5%`）**：`cachedIframeInjectScript` 改为按需调用 `getIframeInjectScript()` 懒构建（manifest 异常时 fail-closed 拒注空壳），在 `attachingTargetIds.size === 0` 且无 Swarm `iframe` 附着时自动释放（0 iframe 稳态缓存脚本 **`1,804.4 → 641.0 KB`**）；`MAX_METRICS_CACHE_SIZE` 由 `30` 收紧至 `10`，客户端关闭或禁用 `metrics` 时自动清空会话缓存；
+  - **Token 统计 Sidecar 空闲内存回收**：`sqlite_reader.mjs` 导出 `evictIdleMemoryCaches()`，`main.mjs` 在 `/api/analytics` 空闲 `120s` 后经 `.unref()` 定时器自动释放内存中的 `dbCache` 与 `summariesCache`（保留 `.cache/sidecar-token-analytics-index.json` 磁盘索引，再次打开 ~5 ms 极速重载）。
+
+---
+
 ## [v6.3.10-macos-hardened] - 2026-12-08
 
 > **适用平台**：仅限 **macOS（`darwin`）**（Antigravity **`2.39.0+`** / `2.38.x` / `2.37.x` / `2.36.x` / `2.35.x` / `2.34.0+` 及 macOS Insiders `1.0.20261208+`，`minInsidersBuild: "20261101000000"`）  

@@ -1,3 +1,4 @@
+/* __AG_QUOTA_BAR_CSS_START__ */
 /* ============================================================================
  * Chuanban v6.3.2-alpha.1 — 05-sidebar-quota.css
  * Bottom-left manual-refresh quota card & detail popover (adapted from
@@ -1547,3 +1548,4 @@ html:is([data-ag-preset="absolutely"], [data-ag-preset="claude-desktop-purewhite
   }
 }
 /* __CHUANBAN_PRISM_TACTILE_OVERRIDE_END__ */
+/* __AG_QUOTA_BAR_CSS_END__ */

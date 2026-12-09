@@ -108,8 +108,6 @@
 
   const PATCH_VERSION = boot.version || '20261208-v6.3.10';
   const ENABLED = boot.enabled !== false;
-  const CSS_TEXT = boot.cssText || '';
-  const CUSTOM_CSS_TEXT = boot.customCss || '';
   const THEME_VARS = boot.themeVars && typeof boot.themeVars === 'object' ? boot.themeVars : {};
   const DARK_THEME_VARS = boot.darkThemeVars && typeof boot.darkThemeVars === 'object' ? boot.darkThemeVars : {};
   const MODULES = Object.assign(
@@ -128,26 +126,10 @@
       coldBootHealer: true,
       zoomShortcuts: true,
       cdpAutoRelaunch: true,
-      updateCheck: true,
       customCss: true
     },
     boot.modules || {}
   );
-  let currentUpdateStatus = !IS_SWARM_PLUGIN_FRAME
-    ? boot.preserveUpdateUiDuringCommit &&
-      window.__ag_cached_update_status &&
-      typeof window.__ag_cached_update_status === 'object'
-      ? window.__ag_cached_update_status
-      : boot.updateStatus && typeof boot.updateStatus === 'object'
-        ? boot.updateStatus
-        : null
-    : null;
-  if (!IS_SWARM_PLUGIN_FRAME && currentUpdateStatus) {
-    window.__ag_cached_update_status = currentUpdateStatus;
-  }
-  let updateChangelogOpen = false;
-  let updateCopyTimer = null;
-  let updateCopyDone = false;
 
   const DEFAULT_PRESET = boot.preset || 'morandi';
   const DEFAULT_DARK_PRESET = boot.darkPreset || 'onyx';
@@ -195,32 +177,7 @@
       tokenIconColor: '彩色',
       tokenIconMono: '原味',
       tokenIconColorTip: '让外置插件以彩色图标显示，更明确其外部插件的身份',
-      tokenIconMonoTip: '让插件统一使用 Antigravity 原生纯色线条的风格，更一体美观',
-      updateRowLabel: '主题补丁版本',
-      updateUpToDate: '已是最新',
-      updatePrereleaseBadge: 'RC 测试版',
-      updateDismissedSuffix: '（已忽略）',
-      updateNeedHostSuffix: '（需升级客户端）',
-      updateNeedNodeSuffix: '（需升级 Node）',
-      updateIncompatHostDesc: '新版 v{lat} 需 Antigravity >= {min}（当前 {cur}），请先升级客户端',
-      updateIncompatHostNoCurDesc: '新版 v{lat} 需 Antigravity >= {min}，请先升级客户端',
-      updateIncompatNodeDesc: '新版 v{lat} 需 Node.js >= {min}，请先升级 Node 运行时',
-      updateAvailableBadge: '有新版',
-      updateNoRestartNote: '支持一键原地热升级或 CLI 升级，无需重启客户端',
-      updateCheckedPrefix: '上次检查：',
-      updateNotChecked: '尚未检查（后台启动 30s 后低频检测一次，每 24 小时最多一次）',
-      updateCheckBtn: '检查更新',
-      updateCheckingBtn: '检查中…',
-      updateUpgradeNowBtn: '立即热升级',
-      updateUpgradingBtn: '正在热升级…',
-      updateErrorPrefix: '升级未完成：',
-      updateShowNewBtn: '查看新版',
-      updateCopyCmdBtn: '复制升级命令',
-      updateCopiedBtn: '已复制 ✓',
-      updateChangelogBtn: '更新内容',
-      updateHideChangelogBtn: '收起内容',
-      updateReleaseBtn: '发布页',
-      updateDismissBtn: '忽略此版本'
+      tokenIconMonoTip: '让插件统一使用 Antigravity 原生纯色线条的风格，更一体美观'
     },
     ja: {
       btnLabel: '日本語',
@@ -256,32 +213,7 @@
       tokenIconColor: 'カラー',
       tokenIconMono: '線画',
       tokenIconColorTip: '外部プラグインをカラーアイコンで表示し、外部プラグインであることを明確に識別',
-      tokenIconMonoTip: 'Antigravity ネイティブの単色ラインスタイルに統一し、一体感のある美しい外観に',
-      updateRowLabel: 'パッチバージョン',
-      updateUpToDate: '最新',
-      updatePrereleaseBadge: 'RC テスト版',
-      updateDismissedSuffix: '（非表示中）',
-      updateNeedHostSuffix: '（クライアント更新必要）',
-      updateNeedNodeSuffix: '（Node 更新必要）',
-      updateIncompatHostDesc: 'v{lat} には Antigravity >= {min} が必要です（現在 {cur}）',
-      updateIncompatHostNoCurDesc: 'v{lat} には Antigravity >= {min} が必要です',
-      updateIncompatNodeDesc: 'v{lat} には Node.js >= {min} が必要です',
-      updateAvailableBadge: '更新あり',
-      updateNoRestartNote: 'ボタンまたは CLI でホット更新可能（再起動不要）',
-      updateCheckedPrefix: '最終確認: ',
-      updateNotChecked: '未確認（24時間ごとに低頻度チェック）',
-      updateCheckBtn: '更新を確認',
-      updateCheckingBtn: '確認中…',
-      updateUpgradeNowBtn: '今すぐ更新',
-      updateUpgradingBtn: '更新中…',
-      updateErrorPrefix: '更新失敗：',
-      updateShowNewBtn: '詳細を見る',
-      updateCopyCmdBtn: '更新コマンドをコピー',
-      updateCopiedBtn: 'コピー済み ✓',
-      updateChangelogBtn: '変更内容',
-      updateHideChangelogBtn: '閉じる',
-      updateReleaseBtn: 'リリース',
-      updateDismissBtn: 'この版をスキップ'
+      tokenIconMonoTip: 'Antigravity ネイティブの単色ラインスタイルに統一し、一体感のある美しい外観に'
     }
   };
   const EN_UI_STRINGS = {
@@ -316,32 +248,7 @@
     tokenIconColor: 'Color',
     tokenIconMono: 'Native',
     tokenIconColorTip: 'Display external plugins with colorful icons to clearly distinguish them as third-party plugins',
-    tokenIconMonoTip: "Unify plugins with Antigravity's native monochrome line icon style for a cohesive look",
-    updateRowLabel: 'Patch Version',
-    updateUpToDate: 'Up to date',
-    updatePrereleaseBadge: 'Pre-release',
-    updateDismissedSuffix: ' (Ignored)',
-    updateNeedHostSuffix: ' (Host update required)',
-    updateNeedNodeSuffix: ' (Node update required)',
-    updateIncompatHostDesc: 'v{lat} requires Antigravity >= {min} (current {cur})',
-    updateIncompatHostNoCurDesc: 'v{lat} requires Antigravity >= {min}',
-    updateIncompatNodeDesc: 'v{lat} requires Node.js >= {min}',
-    updateAvailableBadge: 'Update',
-    updateNoRestartNote: 'Hot-upgrades in place via button or CLI without restarting Antigravity',
-    updateCheckedPrefix: 'Last checked: ',
-    updateNotChecked: 'Not checked yet (passive check runs at most once per 24h)',
-    updateCheckBtn: 'Check Updates',
-    updateCheckingBtn: 'Checking…',
-    updateUpgradeNowBtn: 'Upgrade Now',
-    updateUpgradingBtn: 'Upgrading…',
-    updateErrorPrefix: 'Upgrade failed: ',
-    updateShowNewBtn: 'View Update',
-    updateCopyCmdBtn: 'Copy Upgrade Cmd',
-    updateCopiedBtn: 'Copied ✓',
-    updateChangelogBtn: 'Changelog',
-    updateHideChangelogBtn: 'Hide Details',
-    updateReleaseBtn: 'Release Page',
-    updateDismissBtn: 'Ignore Version'
+    tokenIconMonoTip: "Unify plugins with Antigravity's native monochrome line icon style for a cohesive look"
   };
 
   if (

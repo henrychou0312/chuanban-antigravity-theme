@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 /**
  * Regression verification for Antigravity 2.39+ / Insiders (1.0.20261208+) drift fixes:
- *  1. P1: Case-insensitive `aria-label*="New tab" i` fallback in compiled `core/runtime.js`.
- *  2. P2-A: 4 new dynamic-text `data-testid`s excluded from i18n across `00-bootstrap.js`,
+ *  1. P2-A: 4 new dynamic-text `data-testid`s excluded from i18n across `00-bootstrap.js`,
  *     `07-i18n-engine.js`, compiled `core/runtime.js`, and `core/daemon.mjs` config migration.
- *  3. P2-B: 14 rewritten/new Insiders UI strings present in `core/i18n.json` with zero
+ *  2. P2-B: 14 rewritten/new Insiders UI strings present in `core/i18n.json` with zero
  *     case-insensitive key collisions.
- *  4. Syntax validation of compiled `core/runtime.js`.
+ *  3. Syntax validation of compiled `core/runtime.js`.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -23,18 +22,7 @@ const bootSrc = fs.readFileSync(path.join(REPO_ROOT, "src", "runtime", "00-boots
 const i18nEngineSrc = fs.readFileSync(path.join(REPO_ROOT, "src", "runtime", "07-i18n-engine.js"), "utf8");
 const i18nJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "core", "i18n.json"), "utf8"));
 
-// 1. P1: Case-insensitive New Tab fallback selector
-assert.ok(
-  runtimeSrc.includes('button[aria-label*="New tab" i]'),
-  'core/runtime.js must use case-insensitive button[aria-label*="New tab" i] for Insiders "New Tab"'
-);
-assert.ok(
-  !runtimeSrc.includes('button[aria-label*="New tab"]'),
-  'core/runtime.js must not retain case-sensitive button[aria-label*="New tab"]'
-);
-console.log("✓ P1: Case-insensitive New Tab fallback selector verified");
-
-// 2. P2-A: New Insiders dynamic-text data-testids in all 3 excludeI18n layers + compiled runtime
+// 1. P2-A: New Insiders dynamic-text data-testids in all 3 excludeI18n layers + compiled runtime
 const NEW_EXCLUDE_TESTIDS = [
   "sidebar-agent-row-summary",
   "conversation-hover-card-machine-name",

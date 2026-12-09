@@ -9,23 +9,38 @@
   }
 
   const DICT = Object.assign(Object.create(null), boot.i18nDict || {});
+  boot.i18nDict = null;
   window.__ag_i18n_dict = DICT;
 
-  // 大小写不敏感兜底索引与弯撇号 (\u2018/\u2019 -> ') 归一化（2.31.1+ 并存多种大小写与排版弯引号文案）
-  // 仅对首字母大写的界面文案启用大小写兜底，避免误伤小写标识符；精确匹配始终优先。
+  // 大小写不敏感兜底索引与弯撇号 (\u2018/\u2019 -> ') 归一化（按需懒构建，避免英文模式/纯精确命中场景常驻重复 Map）
   const RE_CURLY_APOS = /[\u2018\u2019]/g;
-  const DICT_APOS = new Map();
-  const DICT_CI = new Map();
-  for (const k in DICT) {
-    const v = DICT[k];
-    if (typeof v !== 'string') continue;
-    const kNorm = k.indexOf('\u2019') !== -1 || k.indexOf('\u2018') !== -1 ? k.replace(RE_CURLY_APOS, "'") : k;
-    if (kNorm !== k && !(kNorm in DICT) && !DICT_APOS.has(kNorm)) {
-      DICT_APOS.set(kNorm, v);
+  let DICT_APOS = null;
+  let DICT_CI = null;
+  function ensureSecondaryDictIndexes() {
+    if (DICT_CI) return;
+    DICT_APOS = new Map();
+    DICT_CI = new Map();
+    for (const k in DICT) {
+      const v = DICT[k];
+      if (typeof v !== 'string') continue;
+      const kNorm = k.indexOf('\u2019') !== -1 || k.indexOf('\u2018') !== -1 ? k.replace(RE_CURLY_APOS, "'") : k;
+      if (kNorm !== k && !(kNorm in DICT) && !DICT_APOS.has(kNorm)) {
+        DICT_APOS.set(kNorm, v);
+      }
+      const lk = kNorm.toLowerCase();
+      if (!DICT_CI.has(lk)) DICT_CI.set(lk, v);
     }
-    const lk = kNorm.toLowerCase();
-    if (!DICT_CI.has(lk)) DICT_CI.set(lk, v);
   }
+  window.__ag_cleanup_fns.push(() => {
+    if (DICT_APOS) {
+      DICT_APOS.clear();
+      DICT_APOS = null;
+    }
+    if (DICT_CI) {
+      DICT_CI.clear();
+      DICT_CI = null;
+    }
+  });
   const SWARM_FRAME_ONLY_DICT = IS_SWARM_PLUGIN_FRAME
     ? {
         Coordinator: '协调器',
@@ -114,9 +129,14 @@
         if (typeof swarmNorm === 'string') return swarmNorm;
       }
     }
-    const aposAlias = DICT_APOS.get(sNorm);
-    if (typeof aposAlias === 'string') return aposAlias;
     const c0 = sNorm.charCodeAt(0);
+    const hasApos = sNorm.indexOf("'") !== -1;
+    if (!hasApos && (c0 < 65 || c0 > 90)) return undefined;
+    ensureSecondaryDictIndexes();
+    if (hasApos) {
+      const aposAlias = DICT_APOS.get(sNorm);
+      if (typeof aposAlias === 'string') return aposAlias;
+    }
     if (c0 < 65 || c0 > 90) return undefined;
     return DICT_CI.get(sNorm.toLowerCase());
   }
@@ -2675,8 +2695,12 @@
         }
         window.__ag_ensure_warm_night_btn_fn(document);
       }
-      ensureMetricsDomObserver();
-      checkRouteAndMountMetrics();
+      if (typeof window.__ag_ensure_metrics_observer_fn === 'function') {
+        window.__ag_ensure_metrics_observer_fn();
+      }
+      if (typeof window.__ag_check_route_fn === 'function') {
+        window.__ag_check_route_fn();
+      }
       if (typeof window.__ag_sync_token_analytics_fn === 'function' && document.body) {
         try {
           window.__ag_sync_token_analytics_fn();

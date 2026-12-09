@@ -292,9 +292,31 @@ try {
     );
 
     const runtimeSrc = fs.readFileSync(path.join(ROOT, 'core', 'runtime.js'), 'utf8');
-    assert.ok(runtimeSrc.includes('isStaleLegacyRootTabId'), 'runtime.js must bypass and auto-close legacy __/ sidecar tabs');
+    assert.ok(!runtimeSrc.includes('__agUpdateAction'), 'runtime.js must not retain removed online self-updater bridge');
+    assert.ok(!daemonSrc.includes('__agUpdateAction'), 'daemon.mjs must not retain removed online self-updater bridge');
+    assert.ok(runtimeSrc.includes('__AG_QUOTA_BAR_JS_START__'), 'runtime.js must retain quotaBar conditional strip sentinels');
     assert.ok(!runtimeSrc.includes('retrieveUserQuotaSummary'), 'runtime.js must NEVER invoke private quota RPC');
     assert.ok(!daemonSrc.includes('retrieveUserQuotaSummary'), 'daemon.mjs must NEVER invoke private quota RPC');
+
+    // Slimming & hot-reload safety regressions
+    assert.ok(
+      daemonSrc.includes("if (sqliteLoadState === 'unsupported')") &&
+        daemonSrc.includes('ensureSqliteLoaded') &&
+        daemonSrc.includes('|sqlite:${sqliteLoadState}'),
+      'daemon.mjs must separate lazy-idle sqlite from unsupported sqlite so disabling metrics does not disable tokenAnalytics and hot-re-enabling metrics loads sqlite on demand'
+    );
+    assert.ok(
+      daemonSrc.includes('wantEnabled !== cachedBundleQuotaBar') &&
+        daemonSrc.includes('cachedBundleQuotaBar = modules.quotaBar === true') &&
+        daemonSrc.includes('if (cachedIframeInjectScript && attachingTargetIds.size === 0)') &&
+        daemonSrc.includes('if (!iframeScript)'),
+      'daemon.mjs must rebuild quotaBar bundle on state mismatch, guard iframe cache eviction during attach, and fail closed on empty iframe payload'
+    );
+    assert.ok(
+      runtimeSrc.includes('window.__ag_quota_bar_enabled !== true') &&
+        runtimeSrc.includes('window.__ag_metrics_official_btn_enabled === false'),
+      'settings toggle handlers must read live window flags instead of closure-captured MODULES across hot-reloads'
+    );
   }
 
   console.log('PASS verify-step5-m1m2-robustness: all 7 macOS M1/M2 level-triggered recovery & safety checks passed.');

@@ -55,54 +55,6 @@
   // 4) #ag-ui-widgets（常驻轻量挂件：窗口控制按钮 + 实时指标胶囊）
   // 5) #ag-ui-widgets-settings（设置弹窗冷样式表，仅在 [role="dialog"] 打开期激活）
   // 6) #ag-ui-widgets-ctxmenu（紧凑右键菜单冷样式表，仅在右键菜单打开期激活）
-  const THEME_RULES_SPLIT_MARKER = '/* __AG_THEME_RULES_START__ */';
-  const WIDGETS_CSS_SPLIT_MARKER = '/* __AG_WIDGETS_CSS_START__ */';
-  const CORE_WIDGETS_SPLIT_MARKER = '/* __AG_CORE_WIDGETS_CSS_START__ */';
-  const TA_CSS_START_MARKER = '/* __AG_TOKEN_ANALYTICS_CSS_START__ */';
-  const TA_CSS_END_MARKER = '/* __AG_TOKEN_ANALYTICS_CSS_END__ */';
-  const CM_CSS_START_MARKER = '/* __AG_CONTEXT_MENU_CSS_START__ */';
-  const CM_CSS_END_MARKER = '/* __AG_CONTEXT_MENU_CSS_END__ */';
-
-  const rulesSplitIdx = CSS_TEXT.indexOf(THEME_RULES_SPLIT_MARKER);
-  const widgetsSplitIdx = CSS_TEXT.indexOf(WIDGETS_CSS_SPLIT_MARKER);
-  const FONT_FACES_ONLY_CSS = rulesSplitIdx >= 0 ? CSS_TEXT.slice(0, rulesSplitIdx) : '';
-  const THEME_ONLY_CSS =
-    rulesSplitIdx >= 0
-      ? widgetsSplitIdx >= 0
-        ? CSS_TEXT.slice(rulesSplitIdx, widgetsSplitIdx)
-        : CSS_TEXT.slice(rulesSplitIdx)
-      : widgetsSplitIdx >= 0
-        ? CSS_TEXT.slice(0, widgetsSplitIdx)
-        : CSS_TEXT;
-
-  const FULL_WIDGETS_CSS = widgetsSplitIdx >= 0 ? CSS_TEXT.slice(widgetsSplitIdx) : '';
-  let WIDGETS_CORE_CSS = FULL_WIDGETS_CSS;
-  let WIDGETS_SETTINGS_CSS = '';
-  let WIDGETS_CTXMENU_CSS = '';
-  if (FULL_WIDGETS_CSS && !IS_SWARM_PLUGIN_FRAME) {
-    const coreIdx = FULL_WIDGETS_CSS.indexOf(CORE_WIDGETS_SPLIT_MARKER);
-    const appearancePart = coreIdx >= 0 ? FULL_WIDGETS_CSS.slice(0, coreIdx) : '';
-    let restWidgets = coreIdx >= 0 ? FULL_WIDGETS_CSS.slice(coreIdx) : FULL_WIDGETS_CSS;
-
-    const cmStart = restWidgets.indexOf(CM_CSS_START_MARKER);
-    const cmEnd = restWidgets.indexOf(CM_CSS_END_MARKER);
-    if (cmStart >= 0 && cmEnd > cmStart) {
-      WIDGETS_CTXMENU_CSS = restWidgets.slice(cmStart, cmEnd + CM_CSS_END_MARKER.length);
-      restWidgets = restWidgets.slice(0, cmStart) + restWidgets.slice(cmEnd + CM_CSS_END_MARKER.length);
-    }
-
-    const taStart = restWidgets.indexOf(TA_CSS_START_MARKER);
-    const taEnd = restWidgets.indexOf(TA_CSS_END_MARKER);
-    let taPart = '';
-    if (taStart >= 0 && taEnd > taStart) {
-      taPart = restWidgets.slice(taStart, taEnd + TA_CSS_END_MARKER.length);
-      restWidgets = restWidgets.slice(0, taStart) + restWidgets.slice(taEnd + TA_CSS_END_MARKER.length);
-    }
-
-    WIDGETS_CORE_CSS = restWidgets.trim();
-    WIDGETS_SETTINGS_CSS = (appearancePart + '\n' + taPart).trim();
-  }
-
   function setStyleSheetDisabledState(el, off) {
     if (!el) return;
     const flag = !!off;
@@ -133,30 +85,82 @@
     return el;
   }
 
-  if (FONT_FACES_ONLY_CSS) {
-    mountOrUpdateStyleTag('ag-font-faces', FONT_FACES_ONLY_CSS, false);
-  }
-
   const SETTINGS_OPEN_MODAL_SEL =
     '.settings-modal-container:not([data-closed]):not([data-ending-style]):not([inert]):not([aria-hidden="true"]):not([hidden])';
   const SETTINGS_SURFACE_SEL =
     '[role="dialog"]:not([data-closed]):not([data-ending-style]):not([inert]):not([aria-hidden="true"]):not([hidden]), ' +
     SETTINGS_OPEN_MODAL_SEL;
-  const initialIsNative =
-    document.documentElement.getAttribute('data-ag-preset') === 'native' ||
-    String(boot.preset || '').trim().toLowerCase() === 'native';
-  mountOrUpdateStyleTag('ag-custom-fonts', THEME_ONLY_CSS, initialIsNative);
-  mountOrUpdateStyleTag('ag-ui-widgets', WIDGETS_CORE_CSS, false);
-
   const initialHasSettingsModal = Boolean(
     !IS_SWARM_PLUGIN_FRAME && document.body && document.querySelector(SETTINGS_SURFACE_SEL)
   );
-  mountOrUpdateStyleTag('ag-ui-widgets-settings', WIDGETS_SETTINGS_CSS, !initialHasSettingsModal);
 
-  const initialHasCtxMenu = Boolean(
-    !IS_SWARM_PLUGIN_FRAME && document.getElementById('ag-custom-context-menu')
-  );
-  mountOrUpdateStyleTag('ag-ui-widgets-ctxmenu', WIDGETS_CTXMENU_CSS, !initialHasCtxMenu);
+  (() => {
+    const rawCss = boot.cssText || '';
+    boot.cssText = '';
+    const THEME_RULES_SPLIT_MARKER = '/* __AG_THEME_RULES_START__ */';
+    const WIDGETS_CSS_SPLIT_MARKER = '/* __AG_WIDGETS_CSS_START__ */';
+    const CORE_WIDGETS_SPLIT_MARKER = '/* __AG_CORE_WIDGETS_CSS_START__ */';
+    const TA_CSS_START_MARKER = '/* __AG_TOKEN_ANALYTICS_CSS_START__ */';
+    const TA_CSS_END_MARKER = '/* __AG_TOKEN_ANALYTICS_CSS_END__ */';
+    const CM_CSS_START_MARKER = '/* __AG_CONTEXT_MENU_CSS_START__ */';
+    const CM_CSS_END_MARKER = '/* __AG_CONTEXT_MENU_CSS_END__ */';
+
+    const rulesSplitIdx = rawCss.indexOf(THEME_RULES_SPLIT_MARKER);
+    const widgetsSplitIdx = rawCss.indexOf(WIDGETS_CSS_SPLIT_MARKER);
+    const fontFacesCss = rulesSplitIdx >= 0 ? rawCss.slice(0, rulesSplitIdx) : '';
+    const themeOnlyCss =
+      rulesSplitIdx >= 0
+        ? widgetsSplitIdx >= 0
+          ? rawCss.slice(rulesSplitIdx, widgetsSplitIdx)
+          : rawCss.slice(rulesSplitIdx)
+        : widgetsSplitIdx >= 0
+          ? rawCss.slice(0, widgetsSplitIdx)
+          : rawCss;
+
+    const fullWidgetsCss = widgetsSplitIdx >= 0 ? rawCss.slice(widgetsSplitIdx) : '';
+    let widgetsCoreCss = fullWidgetsCss;
+    let widgetsSettingsCss = '';
+    let widgetsCtxmenuCss = '';
+    if (fullWidgetsCss && !IS_SWARM_PLUGIN_FRAME) {
+      const coreIdx = fullWidgetsCss.indexOf(CORE_WIDGETS_SPLIT_MARKER);
+      const appearancePart = coreIdx >= 0 ? fullWidgetsCss.slice(0, coreIdx) : '';
+      let restWidgets = coreIdx >= 0 ? fullWidgetsCss.slice(coreIdx) : fullWidgetsCss;
+
+      const cmStart = restWidgets.indexOf(CM_CSS_START_MARKER);
+      const cmEnd = restWidgets.indexOf(CM_CSS_END_MARKER);
+      if (cmStart >= 0 && cmEnd > cmStart) {
+        widgetsCtxmenuCss = restWidgets.slice(cmStart, cmEnd + CM_CSS_END_MARKER.length);
+        restWidgets = restWidgets.slice(0, cmStart) + restWidgets.slice(cmEnd + CM_CSS_END_MARKER.length);
+      }
+
+      const taStart = restWidgets.indexOf(TA_CSS_START_MARKER);
+      const taEnd = restWidgets.indexOf(TA_CSS_END_MARKER);
+      let taPart = '';
+      if (taStart >= 0 && taEnd > taStart) {
+        taPart = restWidgets.slice(taStart, taEnd + TA_CSS_END_MARKER.length);
+        restWidgets = restWidgets.slice(0, taStart) + restWidgets.slice(taEnd + TA_CSS_END_MARKER.length);
+      }
+
+      widgetsCoreCss = restWidgets.trim();
+      widgetsSettingsCss = (appearancePart + '\n' + taPart).trim();
+    }
+
+    if (fontFacesCss) {
+      mountOrUpdateStyleTag('ag-font-faces', fontFacesCss, false);
+    }
+
+    const initialIsNative =
+      document.documentElement.getAttribute('data-ag-preset') === 'native' ||
+      String(boot.preset || '').trim().toLowerCase() === 'native';
+    mountOrUpdateStyleTag('ag-custom-fonts', themeOnlyCss, initialIsNative);
+    mountOrUpdateStyleTag('ag-ui-widgets', widgetsCoreCss, false);
+    mountOrUpdateStyleTag('ag-ui-widgets-settings', widgetsSettingsCss, !initialHasSettingsModal);
+
+    const initialHasCtxMenu = Boolean(
+      !IS_SWARM_PLUGIN_FRAME && document.getElementById('ag-custom-context-menu')
+    );
+    mountOrUpdateStyleTag('ag-ui-widgets-ctxmenu', widgetsCtxmenuCss, !initialHasCtxMenu);
+  })();
 
   let settingsStyleOffTimer = 0;
   const observedSettingsSurfaceEls = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
@@ -250,10 +254,52 @@
 
   document.documentElement.setAttribute('data-ag-wax-seal', MODULES.composerWaxSeal === false ? 'off' : 'on');
   document.documentElement.setAttribute('data-ag-perf-shield', MODULES.perfShield === false ? 'off' : 'on');
-  if (document.hidden) {
-    document.documentElement.setAttribute('data-ag-window-hidden', '1');
+
+  function syncPageTypeAttrImmediate() {
+    if (!document.documentElement) return;
+    if (IS_SWARM_PLUGIN_FRAME) {
+      if (document.documentElement.getAttribute('data-ag-page-type') !== 'plugin') {
+        document.documentElement.setAttribute('data-ag-page-type', 'plugin');
+      }
+    } else if (document.documentElement.hasAttribute('data-ag-page-type')) {
+      document.documentElement.removeAttribute('data-ag-page-type');
+    }
+  }
+
+  function syncWindowHiddenAttr() {
+    if (IS_SWARM_PLUGIN_FRAME || !document.documentElement) return;
+    if (MODULES.perfShield !== false && document.hidden) {
+      if (!document.documentElement.hasAttribute('data-ag-window-hidden')) {
+        document.documentElement.setAttribute('data-ag-window-hidden', '1');
+      }
+    } else if (document.documentElement.hasAttribute('data-ag-window-hidden')) {
+      document.documentElement.removeAttribute('data-ag-window-hidden');
+    }
+  }
+
+  window.__ag_sync_page_type_immediate_fn = syncPageTypeAttrImmediate;
+  window.__ag_sync_visibility_fn = syncWindowHiddenAttr;
+  syncPageTypeAttrImmediate();
+  syncWindowHiddenAttr();
+
+  if (!IS_SWARM_PLUGIN_FRAME && typeof document.addEventListener === 'function') {
+    const onPerfVisChange = () => {
+      syncWindowHiddenAttr();
+    };
+    document.addEventListener('visibilitychange', onPerfVisChange);
+    window.__ag_cleanup_fns.push(() => {
+      document.removeEventListener('visibilitychange', onPerfVisChange);
+      window.__ag_sync_page_type_immediate_fn = null;
+      window.__ag_sync_visibility_fn = null;
+      if (document.documentElement) {
+        document.documentElement.removeAttribute('data-ag-window-hidden');
+      }
+    });
   } else {
-    document.documentElement.removeAttribute('data-ag-window-hidden');
+    window.__ag_cleanup_fns.push(() => {
+      window.__ag_sync_page_type_immediate_fn = null;
+      window.__ag_sync_visibility_fn = null;
+    });
   }
   applyThemeVars(THEME_VARS, DARK_THEME_VARS);
 
@@ -399,21 +445,25 @@
     watchFocusedComposer();
   }
 
-  let userStyle = document.getElementById('antigravity-user-custom-style');
-  if (MODULES.customCss && CUSTOM_CSS_TEXT.trim()) {
-    if (!userStyle) {
-      userStyle = document.createElement('style');
-      userStyle.id = 'antigravity-user-custom-style';
-      if (headTarget) headTarget.appendChild(userStyle);
-    }
-    if (userStyle.textContent !== CUSTOM_CSS_TEXT) {
-      userStyle.textContent = CUSTOM_CSS_TEXT;
+  (() => {
+    const customCssText = boot.customCss || '';
+    boot.customCss = '';
+    let userStyle = document.getElementById('antigravity-user-custom-style');
+    if (MODULES.customCss && customCssText.trim()) {
+      if (!userStyle) {
+        userStyle = document.createElement('style');
+        userStyle.id = 'antigravity-user-custom-style';
+        if (headTarget) headTarget.appendChild(userStyle);
+      }
+      if (userStyle.textContent !== customCssText) {
+        userStyle.textContent = customCssText;
+        window.__ag_style_rev = (window.__ag_style_rev || 0) + 1;
+      }
+    } else if (userStyle) {
+      userStyle.remove();
       window.__ag_style_rev = (window.__ag_style_rev || 0) + 1;
     }
-  } else if (userStyle) {
-    userStyle.remove();
-    window.__ag_style_rev = (window.__ag_style_rev || 0) + 1;
-  }
+  })();
 
   function syncThemeStyleSheetEnabled(isNative) {
     const off = !!isNative;

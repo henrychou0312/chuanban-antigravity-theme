@@ -1,3 +1,4 @@
+  /* __AG_METRICS_JS_START__ */
   // ============================================================================
   // 3.5 模型名称同行实时指标胶囊 (Scheme C: TPS · TTFT · Ctx/256k · Out + Hover 详情卡)
   // 支持多窗格/多分屏与 /btw 独立挂载、动态宽度折行及标题外挂告警一键复制桥接。
@@ -177,13 +178,23 @@
       } catch (e) {}
     }
     metricsRouteTimers.clear();
+    if (window.__ag_metrics_route_watcher) {
+      try {
+        clearInterval(window.__ag_metrics_route_watcher);
+      } catch (e) {}
+      window.__ag_metrics_route_watcher = null;
+    }
     window.__ag_metrics_focusin_fn = null;
     window.__ag_metrics_click_fn = null;
     window.__ag_metrics_keydown_fn = null;
     window.__ag_trigger_route_check_fn = null;
     window.__ag_flush_deferred_pill_after_pane_anim = null;
-    window.__ag_sync_page_type_immediate_fn = null;
-    window.__ag_sync_visibility_fn = null;
+    window.__ag_ensure_metrics_observer_fn = null;
+    window.__ag_check_route_fn = null;
+    window.__ag_ensure_metrics_pill_fn = null;
+    window.__ag_render_metrics = null;
+    window.__ag_sync_official_ctx_btn_state = null;
+    window.__ag_reset_metrics_official_btn_ui = null;
     window.__ag_tooltip_pinned_pill = null;
     if (document.documentElement) {
       document.documentElement.removeAttribute('data-ag-metrics-active');
@@ -1377,42 +1388,6 @@
     } catch (e) {}
   }
 
-  function syncPageTypeAttrImmediate() {
-    if (IS_SWARM_PLUGIN_FRAME && document.documentElement) {
-      if (document.documentElement.getAttribute('data-ag-page-type') !== 'plugin') {
-        document.documentElement.setAttribute('data-ag-page-type', 'plugin');
-      }
-    }
-  }
-
-  function syncWindowHiddenAttr() {
-    if (IS_SWARM_PLUGIN_FRAME || !document.documentElement) return;
-    if (MODULES.perfShield !== false && document.hidden) {
-      if (!document.documentElement.hasAttribute('data-ag-window-hidden')) {
-        document.documentElement.setAttribute('data-ag-window-hidden', '1');
-      }
-    } else if (document.documentElement.hasAttribute('data-ag-window-hidden')) {
-      document.documentElement.removeAttribute('data-ag-window-hidden');
-    }
-  }
-
-  window.__ag_sync_page_type_immediate_fn = syncPageTypeAttrImmediate;
-  window.__ag_sync_visibility_fn = syncWindowHiddenAttr;
-  syncWindowHiddenAttr();
-
-  if (!IS_SWARM_PLUGIN_FRAME && typeof document.addEventListener === 'function') {
-    const onPerfVisChange = () => {
-      syncWindowHiddenAttr();
-    };
-    document.addEventListener('visibilitychange', onPerfVisChange);
-    window.__ag_cleanup_fns.push(() => {
-      document.removeEventListener('visibilitychange', onPerfVisChange);
-      if (document.documentElement) {
-        document.documentElement.removeAttribute('data-ag-window-hidden');
-      }
-    });
-  }
-
   function scheduleRouteCheck() {
     if (IS_SWARM_PLUGIN_FRAME) return;
     if (metricsDomCheckRafId) {
@@ -1700,6 +1675,7 @@
     } catch (e) {}
   }
 
+  window.__ag_ensure_metrics_observer_fn = ensureMetricsDomObserver;
   window.__ag_check_route_fn = checkRouteAndMountMetrics;
 
   if (window.__ag_metrics_route_watcher) {
@@ -1716,4 +1692,4 @@
     ensureMetricsDomObserver();
     checkRouteAndMountMetrics();
   }
-
+  /* __AG_METRICS_JS_END__ */

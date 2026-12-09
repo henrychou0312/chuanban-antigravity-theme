@@ -1767,3 +1767,14 @@ export function computeAnalytics({
     topConversations: rootConversations.slice(0, 80),
   };
 }
+
+/**
+ * Release in-memory conversation DB and summary maps while the Token Analytics
+ * pane is idle. The compact on-disk index remains intact so the next open reloads in ~5 ms.
+ */
+export function evictIdleMemoryCaches() {
+  dbCache.clear();
+  summariesCache.clear();
+  diskCacheLoaded = false;
+}
+

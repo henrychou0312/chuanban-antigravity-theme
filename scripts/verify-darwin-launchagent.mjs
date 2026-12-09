@@ -307,7 +307,7 @@ console.log("✓ Darwin LaunchAgent Test 5 passed: persistent failure never fals
     "registerSystemService must use ensureDarwinLaunchAgentRunning"
   );
   const rollbackStart = installSrc.indexOf("async function runRollback(");
-  const rollbackEnd = installSrc.indexOf("function getUpdateCheckCachePath(", rollbackStart);
+  const rollbackEnd = installSrc.indexOf("function sha256FileChunked(", rollbackStart);
   assert.ok(rollbackStart !== -1 && rollbackEnd > rollbackStart, "Could not locate runRollback slice in install.mjs");
   const darwinRollbackSlice = installSrc.slice(rollbackStart, rollbackEnd);
   assert.ok(
