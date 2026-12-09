@@ -254,10 +254,52 @@
 
   document.documentElement.setAttribute('data-ag-wax-seal', MODULES.composerWaxSeal === false ? 'off' : 'on');
   document.documentElement.setAttribute('data-ag-perf-shield', MODULES.perfShield === false ? 'off' : 'on');
-  if (document.hidden) {
-    document.documentElement.setAttribute('data-ag-window-hidden', '1');
+
+  function syncPageTypeAttrImmediate() {
+    if (!document.documentElement) return;
+    if (IS_SWARM_PLUGIN_FRAME) {
+      if (document.documentElement.getAttribute('data-ag-page-type') !== 'plugin') {
+        document.documentElement.setAttribute('data-ag-page-type', 'plugin');
+      }
+    } else if (document.documentElement.hasAttribute('data-ag-page-type')) {
+      document.documentElement.removeAttribute('data-ag-page-type');
+    }
+  }
+
+  function syncWindowHiddenAttr() {
+    if (IS_SWARM_PLUGIN_FRAME || !document.documentElement) return;
+    if (MODULES.perfShield !== false && document.hidden) {
+      if (!document.documentElement.hasAttribute('data-ag-window-hidden')) {
+        document.documentElement.setAttribute('data-ag-window-hidden', '1');
+      }
+    } else if (document.documentElement.hasAttribute('data-ag-window-hidden')) {
+      document.documentElement.removeAttribute('data-ag-window-hidden');
+    }
+  }
+
+  window.__ag_sync_page_type_immediate_fn = syncPageTypeAttrImmediate;
+  window.__ag_sync_visibility_fn = syncWindowHiddenAttr;
+  syncPageTypeAttrImmediate();
+  syncWindowHiddenAttr();
+
+  if (!IS_SWARM_PLUGIN_FRAME && typeof document.addEventListener === 'function') {
+    const onPerfVisChange = () => {
+      syncWindowHiddenAttr();
+    };
+    document.addEventListener('visibilitychange', onPerfVisChange);
+    window.__ag_cleanup_fns.push(() => {
+      document.removeEventListener('visibilitychange', onPerfVisChange);
+      window.__ag_sync_page_type_immediate_fn = null;
+      window.__ag_sync_visibility_fn = null;
+      if (document.documentElement) {
+        document.documentElement.removeAttribute('data-ag-window-hidden');
+      }
+    });
   } else {
-    document.documentElement.removeAttribute('data-ag-window-hidden');
+    window.__ag_cleanup_fns.push(() => {
+      window.__ag_sync_page_type_immediate_fn = null;
+      window.__ag_sync_visibility_fn = null;
+    });
   }
   applyThemeVars(THEME_VARS, DARK_THEME_VARS);
 

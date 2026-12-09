@@ -633,9 +633,12 @@ export function minifyCompiledCss(src) {
         pendingSpace = false;
         if (out && !out.endsWith("\n")) out += "\n";
         out += rawComment.trim() + "\n";
-      } else {
-        // Treat stripped comment as a token separator only if whitespace would matter
-        pendingSpace = true;
+      } else if (!pendingSpace && out && i < n) {
+        const prevCh = out[out.length - 1];
+        const nextCh = src[i];
+        if (/[A-Za-z0-9_%-]/.test(prevCh) && /[A-Za-z0-9_%-]/.test(nextCh)) {
+          pendingSpace = true;
+        }
       }
       continue;
     }

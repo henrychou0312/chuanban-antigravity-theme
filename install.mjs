@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 /**
- * chuanban-antigravity-theme-patch · macOS 专属一键安装、自检、CDP 接力重启、安全模式验证、打包与回滚 CLI (install.mjs)
+ * chuanban-antigravity-theme-patch · macOS 专属一键安装、自检、CDP 接力重启、安全模式验证与回滚 CLI (install.mjs)
  *
  * 支持子命令：
  *   node install.mjs install        [--channel auto|stable|insiders] [--preset native|morandi|absolutely|meadow|claude-desktop-purewhite|vintage-deep] [--dark-preset onyx|claude-warm|forest-night] [--sync-user] [--with-launcher] [--no-service] [--target-dir <dir>]
- *   node install.mjs upgrade        [--check] [--channel auto|stable|insiders] [--dry-run] [--version <vX.Y.Z>] [--force] [--target-dir <dir>] [--manifest-url <url>]
  *   node install.mjs relaunch       [--channel auto|stable|insiders] [--force] [--target-dir <dir>]
  *   node install.mjs download-fonts [--dir <download-dir>] [--all] [--force] [--super-ttc] [--mirror <cloudflare-r2|github-release|google-drive>] [--mirror-order <csv>]
  *   node install.mjs install-fonts  --auto-download [--dir <download-dir>] [--all] [--force] [--super-ttc] [--mirror <cloudflare-r2|github-release|google-drive>] [--mirror-order <csv>]
@@ -15,7 +14,6 @@
  *   node install.mjs rollback       [--target-dir <dir>]
  *   node install.mjs uninstall      [--target-dir <dir>]
  *   node install.mjs build-manifest
- *   node install.mjs pack           [--update-bundle]
  */
 
 import fs from 'node:fs';

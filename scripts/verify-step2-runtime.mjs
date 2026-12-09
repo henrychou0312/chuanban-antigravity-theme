@@ -319,7 +319,39 @@ function createMockDomEnv() {
   new vm.Script(strippedPageRuntime, { filename: "core/runtime.stripped-page.js" });
 
   // Execute stripped page runtime in VM and verify boot payload memory release (cssText="" and i18nDict=null)
+  // Also test hot-reload from metrics:true -> metrics:false clears route watcher & nulls metrics closures while keeping perfShield window-hidden intact!
   const pageEnv = createMockDomEnv();
+  let clearedIntervals = 0;
+  pageEnv.windowObj.setInterval = () => 777;
+  pageEnv.windowObj.clearInterval = (id) => {
+    if (id === 777) clearedIntervals++;
+  };
+  const pageCtx = vm.createContext(pageEnv.windowObj);
+  const metricsOnBoot = {
+    version: "20261209-v6.3.10-stable-metrics-on",
+    hostThemeMode: "light",
+    enabled: true,
+    preset: "morandi",
+    darkPreset: "onyx",
+    installedLocale: "zh-CN",
+    cssText: baseCss.replace(RE_STRIP_QUOTA_BAR_CSS, ""),
+    customCss: "",
+    themeVars: {},
+    darkThemeVars: {},
+    i18nDict: { Settings: "设置" },
+    i18nOverrideKeys: [],
+    modules: { i18n: true, metrics: true, quotaBar: false, composerWaxSeal: true, perfShield: true, contextMenu: false },
+    installedEditors: [],
+    tokenSidecarInstalled: true,
+  };
+  vm.runInContext(
+    runtimeTemplate.replace(RE_STRIP_QUOTA_BAR_JS, "").replace("})(__AG_BOOT_PAYLOAD__);", () => `})(${JSON.stringify(metricsOnBoot)});`),
+    pageCtx,
+    { filename: "core/runtime.metrics-on.exec.js" }
+  );
+  assert.equal(pageEnv.windowObj.__ag_metrics_route_watcher, 777, "metrics:true must install route watcher interval");
+  assert.equal(typeof pageEnv.windowObj.__ag_check_route_fn, "function");
+
   const capturedBoot = {
     version: "20261209-v6.3.10-stable-test",
     hostThemeMode: "light",
@@ -340,12 +372,23 @@ function createMockDomEnv() {
   pageEnv.windowObj.__TEST_BOOT__ = capturedBoot;
   vm.runInContext(
     strippedPageRuntime.replace("})(__AG_BOOT_PAYLOAD__);", "})(window.__TEST_BOOT__);"),
-    vm.createContext(pageEnv.windowObj),
+    pageCtx,
     { filename: "core/runtime.stripped-page.exec.js" }
   );
   assert.equal(capturedBoot.cssText, "", "boot.cssText must be cleared after mounting to avoid V8 closure retention");
   assert.equal(capturedBoot.customCss, "", "boot.customCss must be cleared after mounting to avoid V8 closure retention");
   assert.equal(capturedBoot.i18nDict, null, "boot.i18nDict must be cleared after copying into DICT");
+  assert.ok(clearedIntervals >= 1, "Hot-disabling metrics must clear previous __ag_metrics_route_watcher interval");
+  assert.equal(pageEnv.windowObj.__ag_metrics_route_watcher, null, "__ag_metrics_route_watcher must be nulled");
+  assert.equal(pageEnv.windowObj.__ag_check_route_fn, null, "__ag_check_route_fn must be nulled on metrics teardown");
+  assert.equal(pageEnv.windowObj.__ag_ensure_metrics_observer_fn, null, "__ag_ensure_metrics_observer_fn must be nulled");
+  assert.equal(typeof pageEnv.windowObj.__ag_sync_visibility_fn, "function", "perfShield visibility sync must survive metrics=false");
+  pageEnv.document.hidden = true;
+  pageEnv.windowObj.__ag_sync_visibility_fn();
+  assert.equal(pageEnv.documentElement.getAttribute("data-ag-window-hidden"), "1", "perfShield data-ag-window-hidden must stay active when metrics=false");
+  pageEnv.document.hidden = false;
+  pageEnv.windowObj.__ag_sync_visibility_fn();
+  assert.equal(pageEnv.documentElement.getAttribute("data-ag-window-hidden"), null);
 
   // Execute stripped Swarm iframe runtime (all 5 non-iframe modules + all widgets CSS stripped)
   const strippedIframeRuntime = runtimeTemplate
@@ -385,7 +428,8 @@ function createMockDomEnv() {
     { filename: "core/runtime.stripped-iframe.exec.js" }
   );
   assert.equal(iframeEnv.windowObj.__ag_v620_bridge_state.themeId, "chuanban-morandi-light");
-  console.log("✓ Test 1 passed: daemon.mjs sentinel regexes, stripped page/iframe VM execution & boot payload GC release verified.");
+  assert.equal(iframeEnv.documentElement.getAttribute("data-ag-page-type"), "plugin", "Swarm stripped iframe must still set data-ag-page-type=plugin for sub-frame typography");
+  console.log("✓ Test 1 passed: daemon.mjs sentinel regexes, stripped page/iframe VM execution, Swarm page-type, perfShield visibility & metrics hot-disable cleanup verified.");
 }
 
 // 2. Verify all 8 presets (5 light + 3 dark) + legacy aliases inject exact 18-seed + 18-syntax CSS

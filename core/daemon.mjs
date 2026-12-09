@@ -38,33 +38,7 @@ const USER_DIR = path.join(ROOT_DIR, 'user');
 const CACHE_DIR = path.join(ROOT_DIR, '.cache');
 
 // ============================================================================
-// 0. 按需动态探测 node:sqlite（仅在 metrics 未显式关闭时加载，低版本优雅降级）
-// ============================================================================
-let shouldLoadSqlite = true;
-if (!process.argv.includes('--safe-mode') && !process.argv.includes('--cleanup-only')) {
-  try {
-    const rawBootCfg = JSON.parse(fs.readFileSync(path.join(USER_DIR, 'config.json'), 'utf8').replace(/^\uFEFF/, ''));
-    const bootMods = Object.assign({}, rawBootCfg?.features || {}, rawBootCfg?.modules || {});
-    if (bootMods.metrics === false || (bootMods.metrics === undefined && bootMods.metricsCapsule === false)) {
-      shouldLoadSqlite = false;
-    }
-  } catch {}
-}
-
-let DatabaseSync = null;
-if (shouldLoadSqlite) {
-  try {
-    const sqliteMod = await import('node:sqlite').catch(() => null);
-    if (sqliteMod && typeof sqliteMod.DatabaseSync === 'function') {
-      DatabaseSync = sqliteMod.DatabaseSync;
-    }
-  } catch {
-    DatabaseSync = null;
-  }
-}
-
-// ============================================================================
-// 1. CLI 参数解析（同时兼容 --flag value 与 --flag=value）与 macOS 路径探测
+// 1. CLI 参数解析（同时兼容 --flag value 与 --flag=value）与按需动态探测 node:sqlite
 // ============================================================================
 const args = process.argv.slice(2);
 const hasFlag = (f) => args.some((a) => a === f || a.startsWith(f + '='));
@@ -81,6 +55,42 @@ const FORCE_CLEANUP = hasFlag('--cleanup-only');
 const RUN_ONCE = hasFlag('--once') || FORCE_CLEANUP;
 const KEEP_ALIVE_ONLY = hasFlag('--keep-alive') || hasFlag('--if-not-running');
 const CLI_CHANNEL = getArg('--channel', null);
+
+let DatabaseSync = null;
+let sqliteLoadState = 'idle'; // 'idle' | 'loaded' | 'unsupported'
+
+function shouldEnableSqliteForCurrentConfig() {
+  if (FORCE_CLEANUP) return false;
+  if (SAFE_MODE) return true;
+  try {
+    const rawBootCfg = JSON.parse(fs.readFileSync(path.join(USER_DIR, 'config.json'), 'utf8').replace(/^\uFEFF/, ''));
+    if (rawBootCfg?.enabled === false) return false;
+    const bootMods = Object.assign({}, rawBootCfg?.features || {}, rawBootCfg?.modules || {});
+    if (bootMods.metrics === false || (bootMods.metrics === undefined && bootMods.metricsCapsule === false)) {
+      return false;
+    }
+  } catch {}
+  return true;
+}
+
+async function ensureSqliteLoaded() {
+  if (sqliteLoadState !== 'idle') return !!DatabaseSync;
+  try {
+    const sqliteMod = await import('node:sqlite').catch(() => null);
+    if (sqliteMod && typeof sqliteMod.DatabaseSync === 'function') {
+      DatabaseSync = sqliteMod.DatabaseSync;
+      sqliteLoadState = 'loaded';
+      return true;
+    }
+  } catch {}
+  DatabaseSync = null;
+  sqliteLoadState = 'unsupported';
+  return false;
+}
+
+if (shouldEnableSqliteForCurrentConfig()) {
+  await ensureSqliteLoaded();
+}
 
 function readJsonSafe(filePath, fallback = {}) {
   try {
@@ -252,6 +262,7 @@ let cachedIframeInjectScript = '';
 let cachedPatchVersion = '';
 
 let cachedIframeBundleSig = '';
+let cachedBundleQuotaBar = false;
 let metricsConfigEpoch = 0;
 const metricsCache = new Map(); // dbPath -> { sig, payload }
 const incrementalMetricsMap = new Map(); // dbPath -> { rowCount, maxIdx, userStepsCount, lastUserStepIdx, items, validItems, totalIn, totalCache, totalOut, totalThink, totalResp }
@@ -753,7 +764,7 @@ function broadcastQuotaBarEnabledToTargets(rawEnabled, excludeTargetId = null) {
   if (activeConfig.modules && typeof activeConfig.modules === 'object') {
     activeConfig.modules.quotaBar = wantEnabled;
   }
-  if (SAFE_MODE) {
+  if (SAFE_MODE || wantEnabled !== cachedBundleQuotaBar) {
     cachedBundleSig = '';
     rebuildBundleIfNeeded({ fromUiPersist: true });
   }
@@ -762,7 +773,7 @@ function broadcastQuotaBarEnabledToTargets(rawEnabled, excludeTargetId = null) {
   for (const [id, entry] of attachedTargets.entries()) {
     if (!entry?.hostConfirmed) continue;
     if (entry.updateNewDocScript) {
-      tasks.push(entry.updateNewDocScript(wantEnabled).catch(() => {}));
+      tasks.push(entry.updateNewDocScript(true).catch(() => {}));
     }
     if (entry.type !== 'iframe') {
       if (wantEnabled && entry.inject) {
@@ -1665,7 +1676,7 @@ function rebuildBundleIfNeeded(opts = {}) {
   );
   const sig =
     [...coreFiles, ...userFiles].map(getFileMtimeSig).join('|') +
-    `|hostTheme:${hostThemeMode || ''}|safe:${SAFE_MODE}|cleanup:${FORCE_CLEANUP ? 1 : 0}|cli:${CLI_CHANNEL || ''}|editors:${editorsState.sig}|taSidecar:${tokenSidecarInstalled ? 1 : 0}`;
+    `|hostTheme:${hostThemeMode || ''}|safe:${SAFE_MODE}|cleanup:${FORCE_CLEANUP ? 1 : 0}|cli:${CLI_CHANNEL || ''}|editors:${editorsState.sig}|taSidecar:${tokenSidecarInstalled ? 1 : 0}|sqlite:${sqliteLoadState}`;
   if (coreIntegrityOk && sig === cachedBundleSig && cachedInjectScript) {
     return false;
   }
@@ -1677,6 +1688,7 @@ function rebuildBundleIfNeeded(opts = {}) {
     cachedIframeInjectScript = '';
     cachedIframeBundleSig = '';
     cachedBundleSig = '';
+    cachedBundleQuotaBar = false;
     const errKey = integrity.reason || JSON.stringify(integrity.mismatches || []);
     if (errKey !== lastIntegrityErrKey) {
       lastIntegrityErrKey = errKey;
@@ -1755,9 +1767,11 @@ function rebuildBundleIfNeeded(opts = {}) {
   }
   delete modules.customJs;
   delete modules.updateCheck;
-  if (!DatabaseSync) {
+  if (sqliteLoadState === 'unsupported') {
     modules.metrics = false;
     modules.tokenAnalytics = false;
+  } else if (!DatabaseSync) {
+    modules.metrics = false;
   }
   modules.metricsCapsule = modules.metrics;
 
@@ -2041,6 +2055,7 @@ function rebuildBundleIfNeeded(opts = {}) {
   cachedIframeInjectScript = '';
   cachedIframeBundleSig = '';
   cachedBundleSig = sig;
+  cachedBundleQuotaBar = modules.quotaBar === true;
 
   if (!fromUiPersist && enabled) {
     if (prevActivePreset && preset !== prevActivePreset) {
@@ -4950,6 +4965,9 @@ function attachTarget(target, endpoint) {
       const buildTargetInjectScript = () => {
         const uiLangVal = activeConfig.modules?.i18n === false ? 'en' : 'target';
         if (target.type !== 'iframe') {
+          if (!cachedInjectScript) {
+            return { script: '', parentMode: '', parentDarkPreset: '', parentLightPreset: '', uiLangVal };
+          }
           return {
             script: activeConfig.enabled
               ? `window.__ag_host_ui_lang=${JSON.stringify(uiLangVal)};\n${cachedInjectScript}`
@@ -4961,6 +4979,9 @@ function attachTarget(target, endpoint) {
           };
         }
         const iframeScript = getIframeInjectScript();
+        if (!iframeScript) {
+          return { script: '', parentMode: '', parentDarkPreset: '', parentLightPreset: '', uiLangVal };
+        }
         if (!activeConfig.enabled) {
           return { script: iframeScript, parentMode: '', parentDarkPreset: '', parentLightPreset: '', uiLangVal };
         }
@@ -4989,7 +5010,7 @@ function attachTarget(target, endpoint) {
               await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: evalScriptId });
               evalScriptId = null;
             }
-            if (activeConfig.enabled) {
+            if (activeConfig.enabled && script) {
               const addRes = await send('Page.addScriptToEvaluateOnNewDocument', { source: script });
               if (addRes?.result?.identifier) {
                 evalScriptId = addRes.result.identifier;
@@ -5008,6 +5029,9 @@ function attachTarget(target, endpoint) {
           hasExplicitSubscription = false;
         }
         const { script } = buildTargetInjectScript();
+        if (!script) {
+          return false;
+        }
         const res = await send('Runtime.evaluate', {
           expression: script,
           returnByValue: true
@@ -6831,6 +6855,9 @@ async function sync() {
     ) {
       await refreshInstalledExternalEditorsAsync({ force: true });
     }
+    if (sqliteLoadState === 'idle' && shouldEnableSqliteForCurrentConfig()) {
+      await ensureSqliteLoaded();
+    }
     const bundleChanged = rebuildBundleIfNeeded();
     if (!coreIntegrityOk || !cachedInjectScript) {
       return;
@@ -7048,7 +7075,7 @@ async function sync() {
     }
 
     // 内存释放：无 Swarm iframe 附着时释放按需编译的 iframe 载荷；无活跃窗口或关闭指标胶囊时清空会话缓存
-    if (cachedIframeInjectScript) {
+    if (cachedIframeInjectScript && attachingTargetIds.size === 0) {
       let hasAttachedIframe = false;
       for (const entry of attachedTargets.values()) {
         if (entry?.type === 'iframe') {
@@ -7071,7 +7098,7 @@ async function sync() {
 }
 
 console.log(
-  `[Antigravity Daemon] Started (${cachedPatchVersion}) | channel=${activeConfig.channel} | sqlite=${!!DatabaseSync} | safeMode=${SAFE_MODE}`
+  `[Antigravity Daemon] Started (${cachedPatchVersion}) | channel=${activeConfig.channel} | sqlite=${sqliteLoadState} | safeMode=${SAFE_MODE}`
 );
 
 await sync();

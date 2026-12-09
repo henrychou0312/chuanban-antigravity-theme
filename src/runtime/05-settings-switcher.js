@@ -1356,6 +1356,9 @@
       }
 
       // 外观卡片独立「官方原生配额查询圆环」总开关行（控制右下角指标数字的按钮悬停/按压特效及点击弹出官方上下文选项卡，关闭时保留数字、圆环与自制悬浮详卡）
+      if (pluginBox && MODULES.metrics === false) {
+        pluginBox.querySelectorAll('[data-ag-metrics-official-btn-row="1"]').forEach((el) => el.remove());
+      }
       if (pluginBox && MODULES.metrics !== false && !pluginBox.querySelector('[data-ag-metrics-official-btn-row="1"]')) {
         const uiStr = getSelfUiStrings();
         const isOfficialBtnEnabled = MODULES.metricsOfficialBtn !== false;
@@ -1393,7 +1396,7 @@
         swBtn.addEventListener('click', (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          const nextOn = MODULES.metricsOfficialBtn === false;
+          const nextOn = window.__ag_metrics_official_btn_enabled === false;
           window.__ag_set_host_metrics_official_btn_enabled?.(nextOn, true);
         });
         rightCol.appendChild(swBtn);
@@ -1448,7 +1451,7 @@
         swBtn.addEventListener('click', (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          const nextOn = MODULES.quotaBar !== true;
+          const nextOn = window.__ag_quota_bar_enabled !== true;
           window.__ag_set_host_quota_bar_enabled?.(nextOn, true);
         });
         rightCol.appendChild(swBtn);
