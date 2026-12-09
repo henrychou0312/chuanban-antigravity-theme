@@ -19,7 +19,6 @@
     "coldBootHealer": true,
     "zoomShortcuts": true,
     "cdpAutoRelaunch": true,
-    "updateCheck": true,
     "customCss": true
   },
   "themeVars": {}

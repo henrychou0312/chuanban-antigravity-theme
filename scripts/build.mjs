@@ -17,6 +17,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { ASSETS_SRC_DIR, OUT_BUNDLE_PATH, REPO_ROOT, compileTokens } from "./build-official-theme-plugin.mjs";
+import { minifyCompiledCss, optimizeCssForBlinkBuckets } from "./lib-css-optimize.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -55,13 +56,21 @@ const REQUIRED_CSS_SENTINELS = [
   "/* __AG_TOKEN_ANALYTICS_CSS_END__ */",
   "/* __AG_CONTEXT_MENU_CSS_START__ */",
   "/* __AG_CONTEXT_MENU_CSS_END__ */",
+  "/* __AG_QUOTA_BAR_CSS_START__ */",
+  "/* __AG_QUOTA_BAR_CSS_END__ */",
 ];
 
 const REQUIRED_RUNTIME_SENTINELS = [
+  "/* __AG_SETTINGS_UI_JS_START__ */",
+  "/* __AG_SETTINGS_UI_JS_END__ */",
+  "/* __AG_METRICS_JS_START__ */",
+  "/* __AG_METRICS_JS_END__ */",
   "/* __AG_TOKEN_ANALYTICS_JS_START__ */",
   "/* __AG_TOKEN_ANALYTICS_JS_END__ */",
   "/* __AG_CONTEXT_MENU_JS_START__ */",
   "/* __AG_CONTEXT_MENU_JS_END__ */",
+  "/* __AG_QUOTA_BAR_JS_START__ */",
+  "/* __AG_QUOTA_BAR_JS_END__ */",
   "})(__AG_BOOT_PAYLOAD__);",
 ];
 
@@ -132,28 +141,27 @@ function buildStyles({ checkOnly = false } = {}) {
     throw new Error("No CSS source modules found in src/styles/");
   }
 
-  const header =
-    "/*\n" +
-    " * chuanban-antigravity-theme-patch · Compiled Variable-Driven Stylesheet (core/theme.css)\n" +
-    " * Auto-generated from `src/styles/*.css` by `scripts/build.mjs`. Do not hand-edit `core/theme.css`.\n" +
-    " */\n\n";
-
-  const combined =
-    header +
+  const rawCombined =
     files
       .map((f) => fs.readFileSync(path.join(stylesDir, f), "utf8").trim())
       .join("\n\n") +
     "\n";
 
-  validateCompiledCss(combined);
+  validateCompiledCss(rawCombined);
+
+  const compiled = minifyCompiledCss(optimizeCssForBlinkBuckets(rawCombined));
+  validateCompiledCss(compiled);
 
   const outPath = path.join(outCoreDir, "theme.css");
   if (!checkOnly) {
     fs.mkdirSync(outCoreDir, { recursive: true });
-    fs.writeFileSync(outPath, combined, "utf8");
+    fs.writeFileSync(outPath, compiled, "utf8");
   }
-  const bytes = Buffer.byteLength(combined, "utf8");
-  console.log(`✓ Styles ${checkOnly ? "checked" : "built"}: ${files.length} modules -> ${path.relative(REPO_ROOT, outPath)} (${bytes} B)`);
+  const rawBytes = Buffer.byteLength(rawCombined, "utf8");
+  const bytes = Buffer.byteLength(compiled, "utf8");
+  console.log(
+    `✓ Styles ${checkOnly ? "checked" : "built"}: ${files.length} modules -> ${path.relative(REPO_ROOT, outPath)} (${bytes} B, pre-compiled from ${rawBytes} B)`
+  );
   return { bytes, moduleCount: files.length };
 }
 
@@ -191,7 +199,7 @@ function buildI18n({ checkOnly = false, edition = "zh" } = {}) {
     }
   }
 
-  const jsonText = JSON.stringify(merged, null, 2) + "\n";
+  const jsonText = JSON.stringify(merged) + "\n";
   const outPath = path.join(outCoreDir, "i18n.json");
   if (!checkOnly) {
     fs.mkdirSync(outCoreDir, { recursive: true });
@@ -229,6 +237,217 @@ function collectWallpaperDataUris(bundle) {
     }
   }
   return out;
+}
+
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  "return",
+  "case",
+  "throw",
+  "else",
+  "do",
+  "typeof",
+  "void",
+  "delete",
+  "in",
+  "instanceof",
+  "new",
+  "yield",
+  "await",
+  "of",
+]);
+
+const SENTINEL_JS_COMMENT_RE = /^\/\*\s*__AG_[A-Z0-9_]+__\s*\*\/$/;
+
+/**
+ * Template-literal-safe & regex-literal-safe JS compactor:
+ * - Strips leading indentation, blank lines, pure `//` comment lines, and standalone non-sentinel `/* ... *\/` lines
+ * - Never alters content inside template literals, quoted strings, or regex literals
+ * - Preserves every `/* __AG_* *\/` module-stripping sentinel verbatim
+ */
+function compactRuntimeJs(src) {
+  const lines = src.split("\n");
+  const out = [];
+  let inBlockComment = false;
+  let inLineContQuote = "";
+  const tplStack = [];
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const rawLine = lines[lineIdx];
+    const inTemplateText = tplStack.length > 0 && tplStack[tplStack.length - 1].exprDepth < 0;
+    const startsInCode = !inBlockComment && !inLineContQuote && !inTemplateText;
+
+    if (startsInCode) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith("//")) continue;
+      if (
+        trimmed.startsWith("/*") &&
+        trimmed.endsWith("*/") &&
+        trimmed.indexOf("*/") === trimmed.length - 2 &&
+        !SENTINEL_JS_COMMENT_RE.test(trimmed)
+      ) {
+        continue;
+      }
+    }
+
+    const emitLine = startsInCode ? rawLine.trimStart() : rawLine;
+    let i = 0;
+    const n = rawLine.length;
+    let quote = inLineContQuote;
+    inLineContQuote = "";
+    let canStartRegex = true;
+
+    while (i < n) {
+      const ch = rawLine[i];
+
+      if (inBlockComment) {
+        const endIdx = rawLine.indexOf("*/", i);
+        if (endIdx < 0) {
+          i = n;
+        } else {
+          inBlockComment = false;
+          i = endIdx + 2;
+        }
+        continue;
+      }
+
+      if (quote) {
+        if (ch === "\\") {
+          if (i + 1 >= n) {
+            inLineContQuote = quote;
+            break;
+          }
+          i += 2;
+          continue;
+        }
+        if (ch === quote) {
+          quote = "";
+          canStartRegex = false;
+        }
+        i++;
+        continue;
+      }
+
+      if (tplStack.length > 0 && tplStack[tplStack.length - 1].exprDepth < 0) {
+        if (ch === "\\") {
+          i += 2;
+          continue;
+        }
+        if (ch === "`") {
+          tplStack.pop();
+          canStartRegex = false;
+          i++;
+          continue;
+        }
+        if (ch === "$" && rawLine[i + 1] === "{") {
+          tplStack[tplStack.length - 1].exprDepth = 0;
+          canStartRegex = true;
+          i += 2;
+          continue;
+        }
+        i++;
+        continue;
+      }
+
+      if (/\s/.test(ch)) {
+        i++;
+        continue;
+      }
+
+      if (ch === "/" && rawLine[i + 1] === "/") {
+        break;
+      }
+      if (ch === "/" && rawLine[i + 1] === "*") {
+        const endIdx = rawLine.indexOf("*/", i + 2);
+        if (endIdx < 0) {
+          inBlockComment = true;
+          break;
+        }
+        i = endIdx + 2;
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        quote = ch;
+        i++;
+        continue;
+      }
+      if (ch === "`") {
+        tplStack.push({ exprDepth: -1 });
+        i++;
+        continue;
+      }
+      if (ch === "/" && canStartRegex) {
+        // Consume regex literal to avoid misreading backticks/quotes inside /.../
+        i++;
+        let inCharClass = false;
+        while (i < n) {
+          const rc = rawLine[i];
+          if (rc === "\\") {
+            i += 2;
+            continue;
+          }
+          if (rc === "[") inCharClass = true;
+          else if (rc === "]") inCharClass = false;
+          else if (rc === "/" && !inCharClass) {
+            i++;
+            while (i < n && /[a-z]/i.test(rawLine[i])) i++;
+            break;
+          }
+          i++;
+        }
+        canStartRegex = false;
+        continue;
+      }
+
+      if (ch === "{" && tplStack.length > 0 && tplStack[tplStack.length - 1].exprDepth >= 0) {
+        tplStack[tplStack.length - 1].exprDepth++;
+        canStartRegex = true;
+        i++;
+        continue;
+      }
+      if (ch === "}" && tplStack.length > 0 && tplStack[tplStack.length - 1].exprDepth >= 0) {
+        if (tplStack[tplStack.length - 1].exprDepth === 0) {
+          tplStack[tplStack.length - 1].exprDepth = -1;
+        } else {
+          tplStack[tplStack.length - 1].exprDepth--;
+        }
+        canStartRegex = true;
+        i++;
+        continue;
+      }
+
+      if (/[A-Za-z_$]/.test(ch)) {
+        let j = i + 1;
+        while (j < n && /[A-Za-z0-9_$]/.test(rawLine[j])) j++;
+        const word = rawLine.slice(i, j);
+        canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word);
+        i = j;
+        continue;
+      }
+      if (/[0-9]/.test(ch)) {
+        let j = i + 1;
+        while (j < n && /[0-9a-fA-FxXoObBn._]/.test(rawLine[j])) j++;
+        canStartRegex = false;
+        i = j;
+        continue;
+      }
+
+      if (ch === ")" || ch === "]") {
+        canStartRegex = false;
+      } else {
+        canStartRegex = true;
+      }
+      i++;
+    }
+
+    out.push(emitLine);
+  }
+
+  if (tplStack.length !== 0 || inBlockComment || inLineContQuote) {
+    throw new Error(
+      `compactRuntimeJs scanner ended unbalanced (tplStack=${tplStack.length}, inBlockComment=${inBlockComment}, quote=${inLineContQuote})`
+    );
+  }
+  return out.join("\n") + "\n";
 }
 
 const EN_I18N_STUB = [
@@ -277,6 +496,9 @@ function buildRuntime({ checkOnly = false, edition = "zh" } = {}) {
     .replace("__AG_THEMES_BUNDLE__", () => JSON.stringify(bundle))
     .replace("__AG_WALLPAPER_DATA_URIS__", () => JSON.stringify(wallpaperDataUris));
 
+  const rawBytes = Buffer.byteLength(assembled, "utf8");
+  assembled = compactRuntimeJs(assembled);
+
   for (const sentinel of REQUIRED_RUNTIME_SENTINELS) {
     if (!assembled.includes(sentinel)) {
       throw new Error(`Compiled runtime missing required sentinel: ${sentinel}`);
@@ -290,7 +512,7 @@ function buildRuntime({ checkOnly = false, edition = "zh" } = {}) {
   new vm.Script(assembled, { filename: "core/runtime.js" });
   const hydratedTest = assembled.replace(
     "})(__AG_BOOT_PAYLOAD__);",
-    () => `})(${JSON.stringify({ version: "v6.2.0-test", enabled: true, preset: "morandi", darkPreset: "onyx" })});`
+    () => `})(${JSON.stringify({ version: "v6.3.10-test", enabled: true, preset: "morandi", darkPreset: "onyx" })});`
   );
   new vm.Script(hydratedTest, { filename: "core/runtime.hydrated.js" });
 
@@ -301,7 +523,7 @@ function buildRuntime({ checkOnly = false, edition = "zh" } = {}) {
   }
   const bytes = Buffer.byteLength(assembled, "utf8");
   console.log(
-    `✓ Runtime ${checkOnly ? "checked" : "built"} [edition=${edition}]: ${files.length} modules + ${bundle.themes.length} SSoT themes -> ${path.relative(REPO_ROOT, outPath)} (${bytes} B)`
+    `✓ Runtime ${checkOnly ? "checked" : "built"} [edition=${edition}]: ${files.length} modules + ${bundle.themes.length} SSoT themes -> ${path.relative(REPO_ROOT, outPath)} (${bytes} B, compacted from ${rawBytes} B)`
   );
   return { bytes, moduleCount: files.length };
 }

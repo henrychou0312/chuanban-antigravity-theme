@@ -1,3 +1,4 @@
+  /* __AG_METRICS_JS_START__ */
   // ============================================================================
   // 3.5 模型名称同行实时指标胶囊 (Scheme C: TPS · TTFT · Ctx/256k · Out + Hover 详情卡)
   // 支持多窗格/多分屏与 /btw 独立挂载、动态宽度折行及标题外挂告警一键复制桥接。
@@ -1700,6 +1701,7 @@
     } catch (e) {}
   }
 
+  window.__ag_ensure_metrics_observer_fn = ensureMetricsDomObserver;
   window.__ag_check_route_fn = checkRouteAndMountMetrics;
 
   if (window.__ag_metrics_route_watcher) {
@@ -1716,4 +1718,4 @@
     ensureMetricsDomObserver();
     checkRouteAndMountMetrics();
   }
-
+  /* __AG_METRICS_JS_END__ */

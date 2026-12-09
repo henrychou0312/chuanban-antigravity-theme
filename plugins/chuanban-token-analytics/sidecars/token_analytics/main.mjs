@@ -10,10 +10,29 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { computeAnalytics, discoverContainers, readHostPatchConfig, resolveEffectiveUiLang } from "./sqlite_reader.mjs";
+import {
+  computeAnalytics,
+  discoverContainers,
+  evictIdleMemoryCaches,
+  readHostPatchConfig,
+  resolveEffectiveUiLang,
+} from "./sqlite_reader.mjs";
 import { fetchOfficialQuota, getCachedQuotaStatus } from "./quota_cli.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const IDLE_CACHE_EVICT_MS = 120_000;
+let idleEvictTimer = null;
+
+function scheduleIdleCacheEviction() {
+  if (idleEvictTimer) clearTimeout(idleEvictTimer);
+  idleEvictTimer = setTimeout(() => {
+    idleEvictTimer = null;
+    try {
+      evictIdleMemoryCaches();
+    } catch {}
+  }, IDLE_CACHE_EVICT_MS);
+  if (typeof idleEvictTimer.unref === "function") idleEvictTimer.unref();
+}
 
 const STATIC_FILES = {
   "/styles.css": { file: "styles.css", type: "text/css; charset=utf-8" },
@@ -50,7 +69,7 @@ export function handleAnalytics(query, defaultConvId = "") {
   const project = String(q.project || "").trim();
   const force = q.force === true || q.force === "1" || q.force === "true";
   const currentConversationId = String(q.conversationId || defaultConvId || "").trim();
-  return computeAnalytics({
+  const result = computeAnalytics({
     scope,
     days,
     range,
@@ -63,6 +82,8 @@ export function handleAnalytics(query, defaultConvId = "") {
     edition: DEFAULT_EDITION,
     currentConversationId,
   });
+  scheduleIdleCacheEviction();
+  return result;
 }
 
 export async function handleQuota(query) {

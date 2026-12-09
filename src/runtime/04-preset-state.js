@@ -617,21 +617,6 @@
       }
     }
   };
-  window.__ag_on_update_status = (nextStatus) => {
-    if (IS_SWARM_PLUGIN_FRAME || !nextStatus || typeof nextStatus !== 'object') return;
-    currentUpdateStatus = nextStatus;
-    window.__ag_cached_update_status = nextStatus;
-    try {
-      if (typeof window.__ag_sync_warm_night_btn_fn === 'function') {
-        window.__ag_sync_warm_night_btn_fn();
-      }
-      if (typeof document.querySelectorAll === 'function') {
-        document.querySelectorAll('.ag-live-metrics-pill').forEach((p) => {
-          p.__ag_cached_needed_w = 0;
-        });
-      }
-    } catch (e) {}
-  };
 
   if (!window.__ag_preset_hook_installed_v2) {
     window.__ag_preset_hook_installed_v2 = true;

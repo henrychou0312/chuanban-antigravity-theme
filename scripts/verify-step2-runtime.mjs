@@ -290,23 +290,102 @@ function createMockDomEnv() {
   return { windowObj, document, documentElement, head, body, localStorage, elementsById, wcvCalls, execBoot };
 }
 
-// 1. Verify daemon.mjs sentinel regexes work cleanly on compiled CSS & JS
+// 1. Verify daemon.mjs sentinel regexes work cleanly on compiled CSS & JS (including slimmed page & iframe builds)
 {
   const RE_STRIP_TA_CSS = /\/\* __AG_TOKEN_ANALYTICS_CSS_START__ \*\/[\s\S]*?\/\* __AG_TOKEN_ANALYTICS_CSS_END__ \*\//g;
   const RE_STRIP_TA_JS = /\/\* __AG_TOKEN_ANALYTICS_JS_START__ \*\/[\s\S]*?\/\* __AG_TOKEN_ANALYTICS_JS_END__ \*\//g;
   const RE_STRIP_CM_CSS = /\/\* __AG_CONTEXT_MENU_CSS_START__ \*\/[\s\S]*?\/\* __AG_CONTEXT_MENU_CSS_END__ \*\//g;
   const RE_STRIP_CM_JS = /\/\* __AG_CONTEXT_MENU_JS_START__ \*\/[\s\S]*?\/\* __AG_CONTEXT_MENU_JS_END__ \*\//g;
+  const RE_STRIP_QUOTA_BAR_CSS = /\/\* __AG_QUOTA_BAR_CSS_START__ \*\/[\s\S]*?\/\* __AG_QUOTA_BAR_CSS_END__ \*\//g;
+  const RE_STRIP_QUOTA_BAR_JS = /\/\* __AG_QUOTA_BAR_JS_START__ \*\/[\s\S]*?\/\* __AG_QUOTA_BAR_JS_END__ \*\//g;
+  const RE_STRIP_METRICS_JS = /\/\* __AG_METRICS_JS_START__ \*\/[\s\S]*?\/\* __AG_METRICS_JS_END__ \*\//g;
+  const RE_STRIP_SETTINGS_UI_JS = /\/\* __AG_SETTINGS_UI_JS_START__ \*\/[\s\S]*?\/\* __AG_SETTINGS_UI_JS_END__ \*\//g;
 
   assert.ok(RE_STRIP_TA_CSS.test(baseCss), "TA CSS sentinel must match");
   assert.ok(RE_STRIP_CM_CSS.test(baseCss), "CM CSS sentinel must match");
+  assert.ok(RE_STRIP_QUOTA_BAR_CSS.test(baseCss), "QUOTA_BAR CSS sentinel must match");
   assert.ok(RE_STRIP_TA_JS.test(runtimeTemplate), "TA JS sentinel must match");
   assert.ok(RE_STRIP_CM_JS.test(runtimeTemplate), "CM JS sentinel must match");
+  assert.ok(RE_STRIP_QUOTA_BAR_JS.test(runtimeTemplate), "QUOTA_BAR JS sentinel must match");
+  assert.ok(RE_STRIP_METRICS_JS.test(runtimeTemplate), "METRICS JS sentinel must match");
+  assert.ok(RE_STRIP_SETTINGS_UI_JS.test(runtimeTemplate), "SETTINGS_UI JS sentinel must match");
 
-  const strippedRuntime = runtimeTemplate
-    .replace(/\/\* __AG_TOKEN_ANALYTICS_JS_START__ \*\/[\s\S]*?\/\* __AG_TOKEN_ANALYTICS_JS_END__ \*\//g, "  cleanupTokenAnalyticsDom();")
-    .replace(/\/\* __AG_CONTEXT_MENU_JS_START__ \*\/[\s\S]*?\/\* __AG_CONTEXT_MENU_JS_END__ \*\//g, "  cleanupContextMenuDom();");
-  new vm.Script(strippedRuntime, { filename: "core/runtime.stripped.js" });
-  console.log("✓ Test 1 passed: daemon.mjs sentinel regexes & stripped iframe/module variants compile cleanly.");
+  // Stripped default page (quotaBar=false, metrics=false)
+  const strippedPageRuntime = runtimeTemplate
+    .replace(RE_STRIP_TA_JS, "cleanupTokenAnalyticsDom();")
+    .replace(RE_STRIP_CM_JS, "cleanupContextMenuDom();")
+    .replace(RE_STRIP_QUOTA_BAR_JS, "")
+    .replace(RE_STRIP_METRICS_JS, "");
+  new vm.Script(strippedPageRuntime, { filename: "core/runtime.stripped-page.js" });
+
+  // Execute stripped page runtime in VM and verify boot payload memory release (cssText="" and i18nDict=null)
+  const pageEnv = createMockDomEnv();
+  const capturedBoot = {
+    version: "20261209-v6.3.10-stable-test",
+    hostThemeMode: "light",
+    enabled: true,
+    preset: "morandi",
+    darkPreset: "onyx",
+    installedLocale: "zh-CN",
+    cssText: baseCss.replace(RE_STRIP_QUOTA_BAR_CSS, ""),
+    customCss: "body { --user-test: 1; }",
+    themeVars: {},
+    darkThemeVars: {},
+    i18nDict: { Settings: "设置" },
+    i18nOverrideKeys: [],
+    modules: { i18n: true, metrics: false, quotaBar: false, composerWaxSeal: true, perfShield: true, contextMenu: false },
+    installedEditors: [],
+    tokenSidecarInstalled: true,
+  };
+  pageEnv.windowObj.__TEST_BOOT__ = capturedBoot;
+  vm.runInContext(
+    strippedPageRuntime.replace("})(__AG_BOOT_PAYLOAD__);", "})(window.__TEST_BOOT__);"),
+    vm.createContext(pageEnv.windowObj),
+    { filename: "core/runtime.stripped-page.exec.js" }
+  );
+  assert.equal(capturedBoot.cssText, "", "boot.cssText must be cleared after mounting to avoid V8 closure retention");
+  assert.equal(capturedBoot.customCss, "", "boot.customCss must be cleared after mounting to avoid V8 closure retention");
+  assert.equal(capturedBoot.i18nDict, null, "boot.i18nDict must be cleared after copying into DICT");
+
+  // Execute stripped Swarm iframe runtime (all 5 non-iframe modules + all widgets CSS stripped)
+  const strippedIframeRuntime = runtimeTemplate
+    .replace(RE_STRIP_SETTINGS_UI_JS, "")
+    .replace(RE_STRIP_METRICS_JS, "")
+    .replace(RE_STRIP_TA_JS, "")
+    .replace(RE_STRIP_CM_JS, "")
+    .replace(RE_STRIP_QUOTA_BAR_JS, "");
+  new vm.Script(strippedIframeRuntime, { filename: "core/runtime.stripped-iframe.js" });
+  const iframeEnv = createMockDomEnv();
+  iframeEnv.windowObj.Element = class Element {};
+  iframeEnv.windowObj.HTMLElement = class HTMLElement {};
+  iframeEnv.windowObj.Node = class Node {};
+  iframeEnv.windowObj.CharacterData = class CharacterData {};
+  iframeEnv.windowObj.location = { protocol: "plugin:", hostname: "swarm--test", pathname: "/", search: "", hash: "", href: "plugin://swarm--test/" };
+  const widgetsIdx = baseCss.indexOf("/* __AG_WIDGETS_CSS_START__ */");
+  const iframeBoot = {
+    version: "20261209-v6.3.10-stable-test",
+    hostThemeMode: "light",
+    enabled: true,
+    preset: "morandi",
+    darkPreset: "onyx",
+    installedLocale: "zh-CN",
+    cssText: widgetsIdx >= 0 ? baseCss.slice(0, widgetsIdx) : baseCss,
+    customCss: "",
+    themeVars: {},
+    darkThemeVars: {},
+    i18nDict: { Settings: "设置" },
+    i18nOverrideKeys: [],
+    modules: { i18n: true, metrics: false, quotaBar: false, tokenAnalytics: false, contextMenu: false, perfShield: true },
+    installedEditors: [],
+    tokenSidecarInstalled: false,
+  };
+  vm.runInContext(
+    strippedIframeRuntime.replace("})(__AG_BOOT_PAYLOAD__);", () => `})(${JSON.stringify(iframeBoot)});`),
+    vm.createContext(iframeEnv.windowObj),
+    { filename: "core/runtime.stripped-iframe.exec.js" }
+  );
+  assert.equal(iframeEnv.windowObj.__ag_v620_bridge_state.themeId, "chuanban-morandi-light");
+  console.log("✓ Test 1 passed: daemon.mjs sentinel regexes, stripped page/iframe VM execution & boot payload GC release verified.");
 }
 
 // 2. Verify all 8 presets (5 light + 3 dark) + legacy aliases inject exact 18-seed + 18-syntax CSS

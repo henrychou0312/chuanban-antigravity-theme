@@ -1,3 +1,4 @@
+  /* __AG_SETTINGS_UI_JS_START__ */
   // ============================================================================
   // 3.2 外观界面「主题模式」四段式胶囊：在浅色(☀️)与深色(🌙)间无损挂载「暖纸深色(📖)」书卷按钮
   // ============================================================================
@@ -616,10 +617,6 @@
           }
         }
       }
-
-      if (typeof syncAllAppearanceUpdateUi === 'function') {
-        syncAllAppearanceUpdateUi();
-      }
     }
 
     window.__ag_handle_native_theme_btn_hover = (btn, slot, entering) => {
@@ -1190,7 +1187,7 @@
         sysFollowRow.appendChild(leftCol);
         sysFollowRow.appendChild(rightCol);
         const sysFollowAnchor = pluginBox.querySelector(
-          '[data-ag-lang-row="1"], [data-ag-patch-update-row="1"], [data-ag-patch-update-drawer="1"], [data-ag-token-icon-row="1"], [data-ag-metrics-official-btn-row="1"], [data-ag-quota-enable-row="1"], [data-ag-quota-style-row="1"], [data-ag-quota-reset5h-row="1"], [data-ag-quota-fade-row="1"]'
+          '[data-ag-lang-row="1"], [data-ag-token-icon-row="1"], [data-ag-metrics-official-btn-row="1"], [data-ag-quota-enable-row="1"], [data-ag-quota-style-row="1"], [data-ag-quota-reset5h-row="1"], [data-ag-quota-fade-row="1"]'
         );
         if (sysFollowAnchor && sysFollowAnchor.parentElement === pluginBox) {
           pluginBox.insertBefore(sysFollowRow, sysFollowAnchor);
@@ -1260,7 +1257,7 @@
           langRow.appendChild(leftCol);
           langRow.appendChild(rightCol);
           const langAnchor = pluginBox.querySelector(
-            '[data-ag-patch-update-row="1"], [data-ag-patch-update-drawer="1"], [data-ag-token-icon-row="1"], [data-ag-metrics-official-btn-row="1"], [data-ag-quota-enable-row="1"], [data-ag-quota-style-row="1"], [data-ag-quota-reset5h-row="1"], [data-ag-quota-fade-row="1"]'
+            '[data-ag-token-icon-row="1"], [data-ag-metrics-official-btn-row="1"], [data-ag-quota-enable-row="1"], [data-ag-quota-style-row="1"], [data-ag-quota-reset5h-row="1"], [data-ag-quota-fade-row="1"]'
           );
           if (langAnchor && langAnchor.parentElement === pluginBox) {
             pluginBox.insertBefore(langRow, langAnchor);
@@ -1269,9 +1266,6 @@
           }
         }
       }
-
-      syncAppearanceUpdateRowOnCard(card, themeRow);
-      syncSettingsAppearanceUpdateDot();
 
       // 外观卡片独立「侧栏插件图标」二段切换行（Token 统计彩色或原味单色线性图标，0ms 无刷新热切）
       if (
@@ -1489,8 +1483,6 @@
       const straySelectors = [
         ':scope > [data-ag-sys-follow-row="1"]',
         ':scope > [data-ag-lang-row="1"]',
-        ':scope > [data-ag-patch-update-row="1"]',
-        ':scope > [data-ag-patch-update-drawer="1"]',
         ':scope > [data-ag-token-icon-row="1"]',
         ':scope > [data-ag-metrics-official-btn-row="1"]',
         ':scope > [data-ag-quota-enable-row="1"]',
@@ -1611,461 +1603,6 @@
       }
     };
 
-    function sendUpdateAction(action, extra = {}) {
-      try {
-        if (typeof window.__agUpdateAction === 'function') {
-          window.__agUpdateAction(JSON.stringify(Object.assign({ action }, extra)));
-        }
-      } catch (e) {}
-    }
-
-    function copyTextToClipboardSafe(text) {
-      if (!text) return;
-      try {
-        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-          navigator.clipboard.writeText(text).catch(() => {});
-          return;
-        }
-      } catch (e) {}
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.setAttribute('readonly', 'true');
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        ta.style.pointerEvents = 'none';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        ta.remove();
-      } catch (e) {}
-    }
-
-    function formatUpdateCheckedTime(isoStr) {
-      if (!isoStr || typeof isoStr !== 'string') return '';
-      try {
-        const d = new Date(isoStr);
-        if (Number.isNaN(d.getTime())) return isoStr;
-        const pad = (n) => String(n).padStart(2, '0');
-        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-      } catch (e) {
-        return isoStr;
-      }
-    }
-
-    function formatUpdateBundleBytes(bytes) {
-      const n = Number(bytes);
-      if (!Number.isFinite(n) || n <= 0) return '';
-      if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-      return `${Math.max(1, Math.round(n / 1024))} KB`;
-    }
-
-    function formatUpdateSourceLabel(source) {
-      const s = String(source || '').trim();
-      if (!s) return '';
-      if (s === 'github-release' || s === 'github-releases-redirect' || s === 'github-release-full') {
-        return 'GitHub Release';
-      }
-      return s;
-    }
-
-    function syncSettingsAppearanceUpdateDot() {
-      if (IS_SWARM_PLUGIN_FRAME) return;
-      const modal = document.querySelector(SETTINGS_OPEN_MODAL_SEL);
-      if (!modal) return;
-      const showDot = Boolean(
-        MODULES.updateCheck !== false &&
-          currentUpdateStatus &&
-          currentUpdateStatus.enabled !== false &&
-          currentUpdateStatus.updateAvailable &&
-          !currentUpdateStatus.dismissed
-      );
-      const sig = showDot ? '1' : '0';
-      if (modal.__ag_last_upd_dot_sig === sig && (!showDot || modal.querySelector('[data-ag-update-nav-dot="1"]'))) {
-        return;
-      }
-      modal.__ag_last_upd_dot_sig = sig;
-      let navBtns = modal.querySelectorAll('[data-testid="settings-nav-item-Appearance"]');
-      const usingAppearanceNav = navBtns.length > 0;
-      if (!usingAppearanceNav) {
-        navBtns = modal.querySelectorAll('[data-testid="settings-nav-item-General"]');
-      } else {
-        modal.querySelectorAll('[data-testid="settings-nav-item-General"] [data-ag-update-nav-dot="1"]').forEach((d) => d.remove());
-      }
-      for (let i = 0; i < navBtns.length; i++) {
-        const btn = navBtns[i];
-        let dot = btn.querySelector('[data-ag-update-nav-dot="1"]');
-        if (showDot) {
-          if (!dot) {
-            dot = document.createElement('span');
-            dot.setAttribute('data-ag-update-nav-dot', '1');
-            dot.setAttribute('aria-hidden', 'true');
-            btn.appendChild(dot);
-          }
-        } else if (dot) {
-          dot.remove();
-        }
-      }
-    }
-
-    function syncAppearanceUpdateRowOnCard(card, baseThemeRow) {
-      if (!card) return;
-      const shouldShow = Boolean(
-        !IS_SWARM_PLUGIN_FRAME &&
-          MODULES.updateCheck !== false &&
-          currentUpdateStatus &&
-          currentUpdateStatus.enabled !== false
-      );
-      let row = card.querySelector('[data-ag-patch-update-row="1"]');
-      let drawer = card.querySelector('[data-ag-patch-update-drawer="1"]');
-      if (!shouldShow) {
-        if (row) row.remove();
-        if (drawer) drawer.remove();
-        return;
-      }
-
-      const st = currentUpdateStatus;
-      const uiStr = getSelfUiStrings();
-      const baseRowClass =
-        baseThemeRow?.className || 'py-2 px-3 w-full bg-transparent flex justify-between gap-4 items-center';
-      const hasActiveUpdate = Boolean(st.updateAvailable && !st.dismissed && st.latestVersion);
-      const sig = JSON.stringify({
-        lang: isUiEnglish() ? 'en' : 'zh',
-        cur: st.currentVersion || '',
-        lat: st.latestVersion || '',
-        avail: Boolean(st.updateAvailable),
-        incompatHost: Boolean(st.incompatibleHost),
-        incompatNode: Boolean(st.incompatibleNode),
-        minAg: st.minAntigravityVersion || '',
-        hostBlocker: st.hostCompatibilityBlocker || null,
-        minNode: st.minNodeVersion || '',
-        hostVer: st.hostAppVersion || '',
-        dis: Boolean(st.dismissed),
-        chk: Boolean(st.checking),
-        upg: Boolean(st.upgrading),
-        err: st.upgradeError || '',
-        cat: st.checkedAt || '',
-        bytes: st.bundleBytes || 0,
-        clLen: Array.isArray(st.changelog) ? st.changelog.length : 0,
-        open: Boolean(updateChangelogOpen),
-        copied: Boolean(updateCopyDone)
-      });
-
-      const pluginBox = ensurePluginSettingsBox(card, baseThemeRow);
-      const container = pluginBox || card;
-      if (!row) {
-        row = document.createElement('div');
-        row.setAttribute('data-ag-patch-update-row', '1');
-        const updAnchor = container.querySelector(
-          '[data-ag-token-icon-row="1"], [data-ag-metrics-official-btn-row="1"], [data-ag-quota-enable-row="1"], [data-ag-quota-style-row="1"], [data-ag-quota-reset5h-row="1"], [data-ag-quota-fade-row="1"]'
-        );
-        if (updAnchor && updAnchor.parentElement === container) {
-          container.insertBefore(row, updAnchor);
-        } else {
-          container.appendChild(row);
-        }
-      } else if (row.parentElement !== container) {
-        const updAnchor = container.querySelector(
-          '[data-ag-token-icon-row="1"], [data-ag-metrics-official-btn-row="1"], [data-ag-quota-enable-row="1"], [data-ag-quota-style-row="1"], [data-ag-quota-reset5h-row="1"], [data-ag-quota-fade-row="1"]'
-        );
-        if (updAnchor && updAnchor.parentElement === container) {
-          container.insertBefore(row, updAnchor);
-        } else {
-          container.appendChild(row);
-        }
-      }
-      if (!drawer) {
-        drawer = document.createElement('div');
-        drawer.setAttribute('data-ag-patch-update-drawer', '1');
-        container.insertBefore(drawer, row.nextSibling);
-      } else if (drawer.parentElement !== container || row.nextSibling !== drawer) {
-        container.insertBefore(drawer, row.nextSibling);
-      }
-      if (row.getAttribute('data-ag-update-sig') === sig) return;
-      row.setAttribute('data-ag-update-sig', sig);
-
-      const clItems = Array.isArray(st.changelog) ? st.changelog : [];
-      const hasChangelog = clItems.length > 0;
-      row.className = hasActiveUpdate ? `${baseRowClass} ag-patch-update-row--stacked` : baseRowClass;
-      row.innerHTML = '';
-      drawer.innerHTML = '';
-      drawer.hidden = !(hasActiveUpdate && hasChangelog && updateChangelogOpen);
-
-      const curVer = st.currentVersion || '6.1.7';
-      const latVer = st.latestVersion || curVer;
-      const isCurPrerelease = /-(?:rc|beta|alpha)(?:[0-9A-Za-z.-]*)/i.test(curVer);
-      const appendPrereleasePill = (container) => {
-        if (!isCurPrerelease) return;
-        const prePill = document.createElement('span');
-        prePill.className = 'ag-patch-ver-badge is-prerelease';
-        prePill.textContent = uiStr.updatePrereleaseBadge || 'RC';
-        container.appendChild(prePill);
-      };
-      const checkedTime = formatUpdateCheckedTime(st.checkedAt);
-      const sizeText = formatUpdateBundleBytes(st.bundleBytes);
-
-      if (hasActiveUpdate) {
-        row.setAttribute('data-ag-update-state', 'available');
-        const head = document.createElement('div');
-        head.className = 'ag-patch-update-head';
-
-        const titleWrap = document.createElement('div');
-        titleWrap.className = 'ag-patch-update-title-wrap';
-        const lbl = document.createElement('span');
-        lbl.className = 'ag-patch-update-label';
-        lbl.textContent = uiStr.updateRowLabel;
-        const badge = document.createElement('span');
-        badge.className = 'ag-patch-ver-badge is-available';
-        badge.textContent = `v${curVer} → v${latVer}`;
-        titleWrap.appendChild(lbl);
-        titleWrap.appendChild(badge);
-        appendPrereleasePill(titleWrap);
-        head.appendChild(titleWrap);
-
-        const dismissBtn = document.createElement('button');
-        dismissBtn.type = 'button';
-        dismissBtn.className = 'ag-patch-update-btn ag-patch-update-btn--ghost';
-        dismissBtn.disabled = Boolean(st.upgrading || st.checking);
-        dismissBtn.textContent = uiStr.updateDismissBtn;
-        dismissBtn.addEventListener('click', (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          updateChangelogOpen = false;
-          sendUpdateAction('dismiss', { version: latVer });
-        });
-        head.appendChild(dismissBtn);
-
-        const desc = document.createElement('div');
-        desc.className = 'ag-patch-update-desc';
-        const parts = [];
-        if (sizeText) parts.push(`${sizeText}`);
-        const srcLabel = formatUpdateSourceLabel(st.source);
-        if (srcLabel) parts.push(srcLabel);
-        parts.push(uiStr.updateNoRestartNote);
-        desc.textContent = parts.join(' · ');
-
-        const actions = document.createElement('div');
-        actions.className = 'ag-patch-update-actions';
-
-        const upgradeBtn = document.createElement('button');
-        upgradeBtn.type = 'button';
-        upgradeBtn.className = 'ag-patch-update-btn ag-patch-update-btn--primary';
-        upgradeBtn.disabled = Boolean(st.upgrading || st.checking);
-        upgradeBtn.textContent = st.upgrading ? uiStr.updateUpgradingBtn : uiStr.updateUpgradeNowBtn;
-        upgradeBtn.addEventListener('click', (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          sendUpdateAction('upgrade');
-        });
-        actions.appendChild(upgradeBtn);
-
-        if (hasChangelog) {
-          const clBtn = document.createElement('button');
-          clBtn.type = 'button';
-          clBtn.className = 'ag-patch-update-btn';
-          clBtn.textContent = updateChangelogOpen ? uiStr.updateHideChangelogBtn : uiStr.updateChangelogBtn;
-          clBtn.addEventListener('click', (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            updateChangelogOpen = !updateChangelogOpen;
-            row.removeAttribute('data-ag-update-sig');
-            syncAppearanceUpdateRowOnCard(card, baseThemeRow);
-          });
-          actions.appendChild(clBtn);
-        }
-
-        const copyBtn = document.createElement('button');
-        copyBtn.type = 'button';
-        copyBtn.className = 'ag-patch-update-btn';
-        copyBtn.textContent = updateCopyDone ? uiStr.updateCopiedBtn : uiStr.updateCopyCmdBtn;
-        copyBtn.addEventListener('click', (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          copyTextToClipboardSafe(st.upgradeCommand || 'node ~/.gemini/antigravity/theme-patch/install.mjs upgrade');
-          updateCopyDone = true;
-          row.removeAttribute('data-ag-update-sig');
-          syncAppearanceUpdateRowOnCard(card, baseThemeRow);
-          if (updateCopyTimer) clearTimeout(updateCopyTimer);
-          updateCopyTimer = setTimeout(() => {
-            updateCopyDone = false;
-            updateCopyTimer = null;
-            if (row.isConnected) {
-              row.removeAttribute('data-ag-update-sig');
-              syncAppearanceUpdateRowOnCard(card, baseThemeRow);
-            }
-          }, 1800);
-        });
-        actions.appendChild(copyBtn);
-
-        const relBtn = document.createElement('button');
-        relBtn.type = 'button';
-        relBtn.className = 'ag-patch-update-btn';
-        relBtn.textContent = uiStr.updateReleaseBtn;
-        relBtn.addEventListener('click', (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          sendUpdateAction('openRelease', { url: st.releaseUrl });
-        });
-        actions.appendChild(relBtn);
-
-        const recheckBtn = document.createElement('button');
-        recheckBtn.type = 'button';
-        recheckBtn.className = 'ag-patch-update-btn ag-patch-update-btn--ghost';
-        recheckBtn.disabled = Boolean(st.checking || st.upgrading);
-        recheckBtn.textContent = st.checking ? uiStr.updateCheckingBtn : uiStr.updateCheckBtn;
-        recheckBtn.addEventListener('click', (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          sendUpdateAction('check');
-        });
-        actions.appendChild(recheckBtn);
-
-        row.appendChild(head);
-        row.appendChild(desc);
-        row.appendChild(actions);
-
-        if (st.upgradeError) {
-          const errLine = document.createElement('div');
-          errLine.className = 'ag-patch-update-error';
-          errLine.textContent = `${uiStr.updateErrorPrefix}${st.upgradeError}`;
-          row.appendChild(errLine);
-        }
-
-        if (hasChangelog && updateChangelogOpen) {
-          drawer.hidden = false;
-          const ul = document.createElement('ul');
-          ul.className = 'ag-patch-update-cl-list';
-          for (const item of clItems) {
-            const li = document.createElement('li');
-            li.textContent = item;
-            ul.appendChild(li);
-          }
-          drawer.appendChild(ul);
-          const cmdBox = document.createElement('div');
-          cmdBox.className = 'ag-patch-update-cmd-box';
-          cmdBox.textContent = st.upgradeCommand || 'node ~/.gemini/antigravity/theme-patch/install.mjs upgrade';
-          drawer.appendChild(cmdBox);
-        }
-      } else {
-        const isIncompatible = Boolean((st.incompatibleHost || st.incompatibleNode) && st.latestVersion);
-        row.setAttribute(
-          'data-ag-update-state',
-          isIncompatible ? 'incompatible' : st.updateAvailable && st.dismissed ? 'dismissed' : 'latest'
-        );
-        const leftCol = document.createElement('div');
-        leftCol.className = 'ag-patch-update-left flex-1 flex flex-col gap-0.5';
-
-        const titleWrap = document.createElement('div');
-        titleWrap.className = 'ag-patch-update-title-wrap';
-        const lbl = document.createElement('span');
-        lbl.className = 'ag-patch-update-label';
-        lbl.textContent = uiStr.updateRowLabel;
-        const badge = document.createElement('span');
-        badge.className =
-          isIncompatible || (st.updateAvailable && st.dismissed)
-            ? 'ag-patch-ver-badge is-ignored'
-            : 'ag-patch-ver-badge is-ok';
-        if (isIncompatible) {
-          const suffix = st.incompatibleHost ? uiStr.updateNeedHostSuffix : uiStr.updateNeedNodeSuffix;
-          badge.textContent = `v${curVer} → v${latVer}${suffix}`;
-        } else if (st.updateAvailable && st.dismissed) {
-          badge.textContent = `v${curVer} → v${latVer}${uiStr.updateDismissedSuffix}`;
-        } else {
-          badge.textContent = `v${curVer} · ${uiStr.updateUpToDate}`;
-        }
-        titleWrap.appendChild(lbl);
-        titleWrap.appendChild(badge);
-        appendPrereleasePill(titleWrap);
-        leftCol.appendChild(titleWrap);
-
-        const desc = document.createElement('div');
-        desc.className = 'ag-patch-update-desc';
-        if (isIncompatible) {
-          if (st.incompatibleHost) {
-            const tpl = st.hostAppVersion ? uiStr.updateIncompatHostDesc : uiStr.updateIncompatHostNoCurDesc;
-            const blocker = st.hostCompatibilityBlocker;
-            const insiders = blocker?.channel === 'insiders';
-            desc.textContent = tpl
-              .replace('Antigravity', insiders ? 'Antigravity Insiders' : 'Antigravity')
-              .replace('{lat}', latVer)
-              .replace('{min}', blocker?.minimum || st.minAntigravityVersion || '2.34.0')
-              .replace('{cur}', st.hostAppVersion || '');
-          } else {
-            desc.textContent = uiStr.updateIncompatNodeDesc
-              .replace('{lat}', latVer)
-              .replace('{min}', st.minNodeVersion || '22.0.0');
-          }
-        } else {
-          desc.textContent = checkedTime ? `${uiStr.updateCheckedPrefix}${checkedTime}` : uiStr.updateNotChecked;
-        }
-        leftCol.appendChild(desc);
-
-        if (st.upgradeError) {
-          const errLine = document.createElement('div');
-          errLine.className = 'ag-patch-update-error';
-          errLine.textContent = `${uiStr.updateErrorPrefix}${st.upgradeError}`;
-          leftCol.appendChild(errLine);
-        }
-
-        const rightCol = document.createElement('div');
-        rightCol.className = 'ag-patch-update-right shrink-0 flex items-center gap-1.5';
-
-        if (isIncompatible) {
-          const relBtn = document.createElement('button');
-          relBtn.type = 'button';
-          relBtn.className = 'ag-patch-update-btn';
-          relBtn.textContent = uiStr.updateReleaseBtn;
-          relBtn.addEventListener('click', (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            sendUpdateAction('openRelease', { url: st.releaseUrl });
-          });
-          rightCol.appendChild(relBtn);
-        } else if (st.updateAvailable && st.dismissed) {
-          const showBtn = document.createElement('button');
-          showBtn.type = 'button';
-          showBtn.className = 'ag-patch-update-btn';
-          showBtn.textContent = uiStr.updateShowNewBtn;
-          showBtn.addEventListener('click', (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            sendUpdateAction('clearDismiss');
-          });
-          rightCol.appendChild(showBtn);
-        }
-
-        const checkBtn = document.createElement('button');
-        checkBtn.type = 'button';
-        checkBtn.className = 'ag-patch-update-btn';
-        checkBtn.disabled = Boolean(st.checking);
-        checkBtn.textContent = st.checking ? uiStr.updateCheckingBtn : uiStr.updateCheckBtn;
-        checkBtn.addEventListener('click', (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          sendUpdateAction('check');
-        });
-        rightCol.appendChild(checkBtn);
-
-        row.appendChild(leftCol);
-        row.appendChild(rightCol);
-      }
-    }
-
-    function syncAllAppearanceUpdateUi() {
-      syncSettingsAppearanceUpdateDot();
-      const themeGroups = document.querySelectorAll('[data-slot="toggle-group"][data-ag-theme-toggle-group="1"]');
-      for (let i = 0; i < themeGroups.length; i++) {
-        const g = themeGroups[i];
-        const themeRow = g.closest ? g.closest('.agy-card > div') : null;
-        const card = themeRow ? themeRow.parentElement : null;
-        if (card) {
-          const existingRow = card.querySelector('[data-ag-patch-update-row="1"]');
-          if (existingRow) existingRow.removeAttribute('data-ag-update-sig');
-          syncAppearanceUpdateRowOnCard(card, themeRow);
-        }
-      }
-    }
-
     function ensureAppearanceWarmNightToggle(root, forceRemount = false) {
       if (!document.body) return;
       const scope = root && root.nodeType === 1 ? root : document;
@@ -2084,8 +1621,6 @@
       }
       if (mountedAny) {
         syncAppearanceWarmNightToggle();
-      } else {
-        syncSettingsAppearanceUpdateDot();
       }
     }
 
@@ -2121,7 +1656,7 @@
         } catch (e) {}
       }
       const APPEARANCE_SKIP_SELECTOR =
-        '[data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .prose, .markdown, pre, code, .monaco-editor, .monaco-diff-editor, .view-lines, .code-line, .xterm, #ag-live-metrics-pill, .ag-live-metrics-pill, [data-ag-metrics-pill], [data-ag-lang-row="1"], [data-ag-sys-follow-row="1"], [data-ag-token-icon-row="1"], [data-ag-metrics-official-btn-row="1"], [data-ag-quota-enable-row="1"], [data-ag-patch-update-row="1"], [data-ag-patch-update-drawer="1"], [data-ag-update-nav-dot="1"], [data-testid="conversation-list-sidebar"], [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"], [data-testid^="sidebar-agent-row-"]';
+        '[data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .prose, .markdown, pre, code, .monaco-editor, .monaco-diff-editor, .view-lines, .code-line, .xterm, #ag-live-metrics-pill, .ag-live-metrics-pill, [data-ag-metrics-pill], [data-ag-lang-row="1"], [data-ag-sys-follow-row="1"], [data-ag-token-icon-row="1"], [data-ag-metrics-official-btn-row="1"], [data-ag-quota-enable-row="1"], [data-testid="conversation-list-sidebar"], [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"], [data-testid^="sidebar-agent-row-"]';
       const scheduleAppearanceGroupScan = () => {
         if (document.hidden || typeof requestAnimationFrame !== 'function') {
           if (!window.__ag_appearance_scan_timer) {
@@ -2183,4 +1718,5 @@
     ensureAppearanceWarmNightToggle(document, true);
     syncAppearanceWarmNightToggle();
   }
+  /* __AG_SETTINGS_UI_JS_END__ */
 

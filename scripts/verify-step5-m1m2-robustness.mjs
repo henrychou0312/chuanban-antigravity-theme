@@ -292,7 +292,9 @@ try {
     );
 
     const runtimeSrc = fs.readFileSync(path.join(ROOT, 'core', 'runtime.js'), 'utf8');
-    assert.ok(runtimeSrc.includes('isStaleLegacyRootTabId'), 'runtime.js must bypass and auto-close legacy __/ sidecar tabs');
+    assert.ok(!runtimeSrc.includes('__agUpdateAction'), 'runtime.js must not retain removed online self-updater bridge');
+    assert.ok(!daemonSrc.includes('__agUpdateAction'), 'daemon.mjs must not retain removed online self-updater bridge');
+    assert.ok(runtimeSrc.includes('__AG_QUOTA_BAR_JS_START__'), 'runtime.js must retain quotaBar conditional strip sentinels');
     assert.ok(!runtimeSrc.includes('retrieveUserQuotaSummary'), 'runtime.js must NEVER invoke private quota RPC');
     assert.ok(!daemonSrc.includes('retrieveUserQuotaSummary'), 'daemon.mjs must NEVER invoke private quota RPC');
   }
