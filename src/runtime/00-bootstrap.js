@@ -169,7 +169,7 @@
       followSystemNativeDesc: '原版浅色 · 原版深色',
       followSystemTooltip: '随操作系统自动切换浅色与深色预设（点击反极性预设将立即切换预览并退出跟随）',
       quotaBarEnableLabel: '左下角配额卡片',
-      quotaBarEnableDesc: '纯手动点击查询，关闭后彻底卸载零占用',
+      quotaBarEnableDesc: '启动时首次自动同步配额，平时默认点击或悬停查询（可选按消耗自动刷新），关闭后彻底卸载零占用',
       metricsOfficialBtnLabel: '官方原生配额查询圆环',
       metricsOfficialBtnDesc:
         '1、官方原生在右下角提供上下文查询圆环按钮，点击后会显示选项卡。2、这个和左下角的配额查询常驻选项卡功能有所重复，推荐选择一个打开即可，但两个都打开也不会引起任何问题。3、全都关闭的话，也可以在模型选择处查询用量，界面也会更加快速清爽。',
@@ -205,7 +205,7 @@
       followSystemNativeDesc: '純正ライト · 純正ダーク',
       followSystemTooltip: 'OSの設定に合わせてライト／ダークを自動切替（反対極性のプリセットを選ぶと追従を解除して即時切替）',
       quotaBarEnableLabel: 'サイドバークォータカード',
-      quotaBarEnableDesc: 'クリック時のみ手動取得・オフ時は完全アンロード',
+      quotaBarEnableDesc: '起動時に初回自動同期、通常はクリック・ホバー時に取得（消費量に応じた自動更新も選択可）、オフ時は完全アンロード',
       metricsOfficialBtnLabel: '公式コンテキストクォータリングボタン',
       metricsOfficialBtnDesc:
         '1. 右下には公式のコンテキストクォータリングボタンがあり、クリックで公式ポップオーバーが開きます。2. 左下のサイドバークォータカードと機能が重複するため片方のみオン推奨ですが、両方オンでも問題ありません。3. 両方オフでもモデル選択から使用量を確認でき、より軽快でスッキリします。',
@@ -240,7 +240,7 @@
     followSystemNativeDesc: 'Original Light · Original Dark',
     followSystemTooltip: 'Auto-switch light/dark presets with OS (clicking an opposite-polarity preset previews immediately and exits follow mode)',
     quotaBarEnableLabel: 'Sidebar Quota Card',
-    quotaBarEnableDesc: 'Manual click-to-query; completely unloaded when off',
+    quotaBarEnableDesc: 'Auto-syncs once on startup, then queries on click/hover by default (optional usage-gated auto-refresh); completely unloaded when off',
     metricsOfficialBtnLabel: 'Native Context Quota Ring Button',
     metricsOfficialBtnDesc:
       '1. Antigravity natively provides a clickable context quota ring button in the bottom-right corner that opens the official popover. 2. This overlaps with the bottom-left Sidebar Quota Card—enabling just one is recommended, though keeping both on causes no issues. 3. Turning both off keeps the UI faster and cleaner, and you can still check usage in the model selector.',
@@ -284,7 +284,7 @@
   }
 
   const DEFAULT_EXCLUDE_I18N =
-    'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .monaco-diff-editor, .view-lines, .xterm, .pdf-sdk-root, .code-line .line-content, .code-line .token, [class*="onyx-key"], .prose, .markdown, .group\\/file-title, [data-uri^="file:"], [data-uri^="vscode-"], a.inline-pill[href^="file:"], a.inline-pill[href^="vscode-"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, [data-testid="conversation-row-history"] a[href^="/c/"], [data-testid="conversation-row-history"] span.truncate, [data-testid^="conversation-group-"], [data-testid^="conversation-project-"], [data-testid^="sidebar-agent-row-"] span.truncate, [data-testid="sidebar-agent-hover-card-title"], [data-testid="coordinator-hover-card-title"], [data-testid="coordinator-card-title"], [data-testid="coordinator-card-latest-line"], [data-testid="context-provider-hover-card-title"], [data-testid="ask-question-header-text"], [data-testid="ask-question-option-text"], [data-testid="doc-row-title"], [data-testid="conversation-navigator-turn"], [data-testid="side-question-followup-user"], [data-testid="comment-card-text"], [data-testid="automation-name"], [data-testid="automation-instructions-text"], [data-testid="automation-command-text"], [data-testid="dynamic-oauth-callback-uri"], [data-testid="live-browser-tab-address"], [data-testid="workspace-trust-folder"], [data-testid="computer-confirmation-agent"], [data-testid="computer-confirmation-message"], [data-testid="computer-app-policy-message"], [data-testid="step-plan-item"], [data-testid="live-transcript"], [data-testid="voice-transcript-summary-lead"], [data-testid="voice-transcript-summary-point"], [data-testid="project-header"] span.truncate, [data-testid^="credential-row-"] [data-testid="credential-scope-display"], [data-testid="credential-host-chips"], [data-testid="chat-credential-card-hosts"], [data-testid="chat-mention-chip"], [data-testid^="chat-mention-option-"], [data-testid="session-speaker-label"], [data-testid="session-ref-title"], [data-testid="sidebar-agent-row-summary"], [data-testid="conversation-hover-card-machine-name"], [data-testid="mobile-deployment-name"], [data-testid="breadcrumb-collapsible-label"], .msg-body, #raw, [data-testid="swarm-raw"], #swarm-title, #ag-live-metrics-pill, .ag-live-metrics-pill, [data-ag-metrics-pill], #ag-live-metrics-tooltip, #ag-token-nav-section, #ag-token-analytics-panel, #ag-ta-tooltip, [data-ag-token-ui], [data-ag-lang-row="1"], [data-ag-sys-follow-row="1"], [data-ag-token-icon-row="1"], [data-ag-metrics-official-btn-row="1"], [data-ag-quota-enable-row="1"], [data-ag-patch-update-row="1"], [data-ag-patch-update-drawer="1"], [data-ag-update-nav-dot="1"], [data-ag-no-i18n], [data-ag-plugin-ui], [data-ag-sb-ui], [data-ag-quota-ui], #ag-sb-recent-list-wrap, #ag-sb-kebab-menu, #ag-sb-kebab-submenu, #ag-sb-delete-backdrop';
+    'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .monaco-diff-editor, .view-lines, .xterm, .pdf-sdk-root, .pdf-viewer, .pdfViewer, .pdf-viewport, .page-container, .textLayer, .annotationLayer, .canvasWrapper, [data-page-number], canvas, .code-line .line-content, .code-line .token, [class*="onyx-key"], .prose, .markdown, .group\\/file-title, [data-uri^="file:"], [data-uri^="vscode-"], a.inline-pill[href^="file:"], a.inline-pill[href^="vscode-"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, [data-testid="conversation-row-history"] a[href^="/c/"], [data-testid="conversation-row-history"] span.truncate, [data-testid^="conversation-group-"], [data-testid^="conversation-project-"], [data-testid^="sidebar-agent-row-"] span.truncate, [data-testid="sidebar-agent-hover-card-title"], [data-testid="coordinator-hover-card-title"], [data-testid="coordinator-card-title"], [data-testid="coordinator-card-latest-line"], [data-testid="context-provider-hover-card-title"], [data-testid="ask-question-header-text"], [data-testid="ask-question-option-text"], [data-testid="doc-row-title"], [data-testid="conversation-navigator-turn"], [data-testid="side-question-followup-user"], [data-testid="comment-card-text"], [data-testid="automation-name"], [data-testid="automation-instructions-text"], [data-testid="automation-command-text"], [data-testid="dynamic-oauth-callback-uri"], [data-testid="live-browser-tab-address"], [data-testid="workspace-trust-folder"], [data-testid="computer-confirmation-agent"], [data-testid="computer-confirmation-message"], [data-testid="computer-app-policy-message"], [data-testid="step-plan-item"], [data-testid="live-transcript"], [data-testid="voice-transcript-summary-lead"], [data-testid="voice-transcript-summary-point"], [data-testid="project-header"] span.truncate, [data-testid^="credential-row-"] [data-testid="credential-scope-display"], [data-testid="credential-host-chips"], [data-testid="chat-credential-card-hosts"], [data-testid="chat-mention-chip"], [data-testid^="chat-mention-option-"], [data-testid="session-speaker-label"], [data-testid="session-ref-title"], [data-testid="sidebar-agent-row-summary"], [data-testid="sidebar-agent-row-provisioning-status"], [data-testid="conversation-hover-card-machine-name"], [data-testid="mobile-deployment-name"], [data-testid="breadcrumb-collapsible-label"], .msg-body, #raw, [data-testid="swarm-raw"], #swarm-title, #ag-live-metrics-pill, .ag-live-metrics-pill, [data-ag-metrics-pill], #ag-live-metrics-tooltip, #ag-token-nav-section, #ag-token-analytics-panel, #ag-ta-tooltip, [data-ag-token-ui], [data-ag-lang-row="1"], [data-ag-sys-follow-row="1"], [data-ag-token-icon-row="1"], [data-ag-metrics-official-btn-row="1"], [data-ag-quota-enable-row="1"], [data-ag-no-i18n], [data-ag-plugin-ui], [data-ag-sb-ui], [data-ag-quota-ui], #ag-sb-recent-list-wrap, #ag-sb-kebab-menu, #ag-sb-kebab-submenu, #ag-sb-delete-backdrop';
 
   function cleanupTokenAnalyticsDom() {
     try {
@@ -779,9 +779,15 @@
       window.__ag_appearance_btn_attr_observer = null;
     }
     try {
-      document.querySelectorAll('[data-ag-sys-follow-row="1"], [data-ag-token-icon-row="1"], [data-ag-metrics-official-btn-row="1"], [data-ag-quota-enable-row="1"]').forEach((el) => el.remove());
+      document.querySelectorAll('[data-ag-sys-follow-row="1"], [data-ag-token-icon-row="1"], [data-ag-metrics-official-btn-row="1"], [data-ag-quota-enable-row="1"], [data-ag-quota-smart-row="1"]').forEach((el) => el.remove());
       document.documentElement.removeAttribute('data-ag-token-icon');
       document.documentElement.removeAttribute('data-ag-metrics-official-btn');
+      document.querySelectorAll('[data-ag-mono-icon]').forEach((el) => el.removeAttribute('data-ag-mono-icon'));
+      document.querySelectorAll('[data-ag-closed-shelf-wrap]').forEach((el) => el.removeAttribute('data-ag-closed-shelf-wrap'));
+      document.querySelectorAll('[data-ag-composer-tray]').forEach((el) => el.removeAttribute('data-ag-composer-tray'));
+      document.querySelectorAll('[data-ag-ctx-open]').forEach((el) => el.removeAttribute('data-ag-ctx-open'));
+      document.querySelectorAll('[data-ag-slash-wrap-row]').forEach((el) => el.removeAttribute('data-ag-slash-wrap-row'));
+      window.__ag_is_pdf_subtree = null;
       document.querySelectorAll('[data-ag-orig-tabindex]').forEach((el) => {
         const orig = el.getAttribute('data-ag-orig-tabindex');
         if (orig === '') el.removeAttribute('tabindex');
@@ -1081,4 +1087,317 @@
     document.removeEventListener('DOMContentLoaded', window.__ag_disabled_dcl_fn);
     window.__ag_disabled_dcl_fn = null;
   }
+
+  // ============================================================================
+  // 0.9 统一真 O(1) 分层缓存 + 事件驱动哨兵 PDF 预览子树识别（Issue #84 / #86 / PR #87）
+  // - 静态精确白名单（含 .pdf-viewport / .page-container）独立缓存于 staticPdfCache，永不随 <canvas> 回收失效；
+  // - 同一 .textLayer 父节点命中后，后续数千个文本 span 直接通过 parentElement WeakMap O(1) 短路（0 次 closest、0 次 refresh）；
+  // - 最先注册的 pdfSentinel MutationObserver 仅在非静态 <canvas> 增删/尺寸属性变动时置脏标记，彻底消除日常流式输出与 PDF 滚动时的 HTMLCollection 全文档遍历与强制同步布局。
+  // ============================================================================
+  const PDF_SUBTREE_SELECTOR =
+    '.pdf-sdk-root, .pdf-viewer, .pdfViewer, .pdf-viewport, .page-container, .textLayer, .annotationLayer, .canvasWrapper, [data-page-number], canvas';
+  const PDF_STATIC_CONTAINER_SEL =
+    '.pdf-sdk-root, .pdf-viewer, .pdfViewer, .pdf-viewport, .page-container, .textLayer, .canvasWrapper';
+  const PDF_CONTAINER_BOUNDARY_SEL =
+    '[data-side-panel-body], [data-main-content-body], [data-pane-id], [data-tiling-pane], [data-split-root], .agy-inset-shell, .agy-sheet, [role="dialog"], .settings-modal-container, header, nav, aside, main';
+  const PDF_NON_PREVIEW_GUARD_SEL =
+    '[id="antigravity.agentSidePanelInputBox"], [data-testid="agent-input-box"], [data-testid="conversation-view"], [data-testid="conversation-list-sidebar"], [data-testid="settings-button"], [data-side-panel-strip], [role="dialog"], .settings-modal-container, [data-testid="side-question-tab-conversation"], [data-testid="subagent-tab-conversation"], [data-testid="home-greeting"], .agy-home, #ag-sidebar-quota-wrap';
+  const PDF_IGNORE_CANVAS_ANCESTOR_SEL =
+    '[data-testid="conversation-view"], [data-testid="conversation-list-sidebar"], [role="dialog"], .settings-modal-container, .xterm, .monaco-editor, .monaco-diff-editor, #ag-token-analytics-panel';
+
+  let staticPdfCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+  let staticCheckedSet = typeof WeakSet === 'function' ? new WeakSet() : null;
+  let dynamicPdfCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+  let dynamicPdfRootSet = new Set();
+  let pdfRootsDirty = true;
+  let lastPdfCanvasScanTs = 0;
+  let lastPdfCanvasCount = -1;
+  let lastPdfCanvasFirst = null;
+  let lastPdfCanvasLast = null;
+  const PDF_CANVAS_SCAN_THROTTLE_MS = 300;
+  const PDF_CANVAS_MAX_INSPECT = 64;
+
+  // Same result as el.querySelector(PDF_NON_PREVIEW_GUARD_SEL) !== null, without scanning el's subtree (PR #87 by @Kagura-0001),
+  // further accelerated to O(1) per ancestor via pre-collected guard ancestor Set when multiple canvases are inspected.
+  function buildGuardAncestorSet(guards) {
+    const anc = new Set();
+    for (let i = 0; i < guards.length; i++) {
+      for (let p = guards[i] ? guards[i].parentElement : null; p; p = p.parentElement) {
+        if (anc.has(p)) break;
+        anc.add(p);
+      }
+    }
+    return anc;
+  }
+
+  function containsAnyGuard(el, guards, guardAncestors) {
+    if (guardAncestors) return guardAncestors.has(el);
+    for (let i = 0; i < guards.length; i++) {
+      if (guards[i] !== el && el.contains(guards[i])) return true;
+    }
+    return false;
+  }
+
+  function pdfRootSetsEqual(a, b) {
+    if (a.size !== b.size) return false;
+    for (const item of a) {
+      if (!b.has(item)) return false;
+    }
+    return true;
+  }
+
+  function nodeTouchesDynamicCanvas(n) {
+    if (!n || n.nodeType !== 1) return false;
+    if (staticPdfCache && staticPdfCache.get(n) === true) return false;
+    if (n.tagName === 'CANVAS') return true;
+    if (dynamicPdfRootSet.size > 0 && dynamicPdfRootSet.has(n)) return true;
+    if (n.firstElementChild && typeof n.getElementsByTagName === 'function') {
+      const inner = n.getElementsByTagName('canvas');
+      if (inner && inner.length > 0) return true;
+    }
+    return false;
+  }
+
+  const pdfSentinelObs =
+    typeof MutationObserver === 'function' && typeof document !== 'undefined' && document.documentElement
+      ? new MutationObserver((mutations) => {
+          if (pdfRootsDirty) return;
+          for (let i = 0; i < mutations.length; i++) {
+            const m = mutations[i];
+            const t = m.target;
+            if (t && staticPdfCache && staticPdfCache.get(t) === true) continue;
+            if (m.type === 'attributes') {
+              if (t && t.nodeType === 1 && t.tagName === 'CANVAS') {
+                pdfRootsDirty = true;
+                return;
+              }
+              continue;
+            }
+            if (m.type === 'childList') {
+              const added = m.addedNodes;
+              for (let j = 0; j < added.length; j++) {
+                if (nodeTouchesDynamicCanvas(added[j])) {
+                  pdfRootsDirty = true;
+                  return;
+                }
+              }
+              const removed = m.removedNodes;
+              for (let k = 0; k < removed.length; k++) {
+                if (nodeTouchesDynamicCanvas(removed[k])) {
+                  pdfRootsDirty = true;
+                  return;
+                }
+              }
+            }
+          }
+        })
+      : null;
+
+  if (pdfSentinelObs) {
+    try {
+      pdfSentinelObs.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['width', 'height']
+      });
+    } catch (e) {}
+  }
+
+  function refreshDynamicPdfRoots(fromObserver) {
+    if (fromObserver && !pdfRootsDirty) return;
+    if (typeof document === 'undefined' || typeof document.getElementsByTagName !== 'function') return;
+    const canvases = document.getElementsByTagName('canvas');
+    const count = canvases ? canvases.length : 0;
+    if (count === 0) {
+      if (dynamicPdfRootSet.size > 0) {
+        dynamicPdfRootSet.clear();
+        if (typeof WeakMap === 'function') dynamicPdfCache = new WeakMap();
+      }
+      pdfRootsDirty = false;
+      lastPdfCanvasCount = 0;
+      lastPdfCanvasFirst = null;
+      lastPdfCanvasLast = null;
+      return;
+    }
+    const firstCv = canvases[0] || null;
+    const lastCv = canvases[count - 1] || null;
+    const sameCollectionEnds =
+      count === lastPdfCanvasCount &&
+      firstCv === lastPdfCanvasFirst &&
+      lastCv === lastPdfCanvasLast &&
+      Boolean(!firstCv || firstCv.isConnected) &&
+      Boolean(!lastCv || lastCv.isConnected);
+    const now =
+      typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
+    const throttleMs = dynamicPdfRootSet.size > 0 ? PDF_CANVAS_SCAN_THROTTLE_MS : 80;
+    if (!pdfRootsDirty && sameCollectionEnds && now - lastPdfCanvasScanTs < throttleMs) {
+      return;
+    }
+    pdfRootsDirty = false;
+    lastPdfCanvasScanTs = now;
+    lastPdfCanvasCount = count;
+    lastPdfCanvasFirst = firstCv;
+    lastPdfCanvasLast = lastCv;
+
+    const nextRoots = new Set();
+    const seenParents = new Set();
+    let guardEls = null;
+    let guardAncestors = null;
+    const limit = Math.min(count, PDF_CANVAS_MAX_INSPECT);
+    for (let i = 0; i < limit; i++) {
+      const cv = canvases[i];
+      if (!cv || !cv.isConnected) continue;
+      // Zero forced-layout reads: rely strictly on intrinsic canvas bitmap attributes/properties (never clientWidth/clientHeight)
+      const w = Number(cv.width) || 0;
+      const h = Number(cv.height) || 0;
+      if (w < 120 || h < 120) continue;
+      if (
+        typeof cv.hasAttribute === 'function' &&
+        !cv.hasAttribute('width') &&
+        !cv.hasAttribute('height') &&
+        w === 300 &&
+        h === 150
+      ) {
+        continue;
+      }
+      const startParent = cv.parentElement;
+      if (!startParent || seenParents.has(startParent)) continue;
+      seenParents.add(startParent);
+      if (staticPdfCache && staticPdfCache.get(startParent) === true) continue;
+      // Canvases already inside official static PDF roots need zero dynamic tracking (prevents cache wipes on page canvas recycling)
+      if (cv.closest && (cv.closest(PDF_STATIC_CONTAINER_SEL) || cv.closest(PDF_IGNORE_CANVAS_ANCESTOR_SEL))) {
+        continue;
+      }
+
+      let best = null;
+      let cur = startParent;
+      for (let depth = 0; depth < 16 && cur && cur !== document.body && cur !== document.documentElement; depth++) {
+        if (cur.matches && (cur.matches(PDF_CONTAINER_BOUNDARY_SEL) || cur.matches(PDF_NON_PREVIEW_GUARD_SEL))) {
+          break;
+        }
+        if (guardEls === null) {
+          guardEls = document.querySelectorAll(PDF_NON_PREVIEW_GUARD_SEL);
+          guardAncestors = buildGuardAncestorSet(guardEls);
+        }
+        if (containsAnyGuard(cur, guardEls, guardAncestors)) {
+          break;
+        }
+        best = cur;
+        cur = cur.parentElement;
+      }
+      if (best) nextRoots.add(best);
+    }
+
+    if (!pdfRootSetsEqual(nextRoots, dynamicPdfRootSet)) {
+      dynamicPdfRootSet = nextRoots;
+      if (typeof WeakMap === 'function') dynamicPdfCache = new WeakMap();
+    }
+  }
+
+  function isPdfSubtreeInternal(node, fromObserver) {
+    if (!node) return false;
+    const el = node.nodeType === 3 ? node.parentElement : node;
+    if (!el || el.nodeType !== 1) return false;
+    if (el.tagName === 'CANVAS') return true;
+
+    // 1. Fast O(1) static cache hit (0 closest calls, 0 HTMLCollection reads, immune to canvas recycling)
+    if (staticPdfCache && staticPdfCache.get(el) === true) return true;
+
+    // 2. For never-seen nodes, check parent static cache (O(1) for 2nd..Nth .textLayer spans) then static selector BEFORE refresh
+    if (!staticCheckedSet || !staticCheckedSet.has(el)) {
+      const parentEl = el.parentElement;
+      if (parentEl && staticPdfCache && staticPdfCache.get(parentEl) === true) {
+        staticPdfCache.set(el, true);
+        return true;
+      }
+      try {
+        const staticRoot = typeof el.closest === 'function' ? el.closest(PDF_SUBTREE_SELECTOR) : null;
+        if (staticRoot) {
+          if (staticPdfCache) {
+            staticPdfCache.set(el, true);
+            for (let p = parentEl; p && p.nodeType === 1 && p !== staticRoot.parentElement; p = p.parentElement) {
+              if (staticPdfCache.get(p) === true) break;
+              staticPdfCache.set(p, true);
+            }
+          }
+          return true;
+        }
+      } catch (e) {}
+      if (staticCheckedSet && el.isConnected) {
+        staticCheckedSet.add(el);
+      }
+    }
+
+    // 3. Only non-static candidates consult dynamic unnamed-<canvas> roots
+    refreshDynamicPdfRoots(fromObserver);
+
+    if (dynamicPdfCache) {
+      const cached = dynamicPdfCache.get(el);
+      if (cached !== undefined) return cached;
+    }
+
+    let matched = false;
+    const walked = [];
+    if (dynamicPdfRootSet.size > 0) {
+      for (
+        let p = el;
+        p && p.nodeType === 1 && p !== document.body && p !== document.documentElement;
+        p = p.parentElement
+      ) {
+        if (dynamicPdfRootSet.has(p)) {
+          matched = true;
+          break;
+        }
+        if (dynamicPdfCache) {
+          const pc = dynamicPdfCache.get(p);
+          if (pc !== undefined) {
+            matched = pc;
+            break;
+          }
+        }
+        walked.push(p);
+      }
+    }
+
+    if (dynamicPdfCache && (matched || el.isConnected)) {
+      dynamicPdfCache.set(el, matched);
+      for (let i = 0; i < walked.length; i++) {
+        const wEl = walked[i];
+        if (matched || (wEl.isConnected && !(wEl.matches && wEl.matches(PDF_CONTAINER_BOUNDARY_SEL)))) {
+          dynamicPdfCache.set(wEl, matched);
+        }
+      }
+    }
+    return matched;
+  }
+
+  function isPdfSubtree(node) {
+    return isPdfSubtreeInternal(node, true);
+  }
+
+  window.__ag_is_pdf_subtree = function isPdfSubtreePublic(node) {
+    return isPdfSubtreeInternal(node, false);
+  };
+  window.__ag_cleanup_fns.push(() => {
+    if (pdfSentinelObs) {
+      try {
+        pdfSentinelObs.disconnect();
+      } catch (e) {}
+    }
+    dynamicPdfRootSet.clear();
+    if (typeof WeakMap === 'function') {
+      staticPdfCache = new WeakMap();
+      dynamicPdfCache = new WeakMap();
+    }
+    if (typeof WeakSet === 'function') {
+      staticCheckedSet = new WeakSet();
+    }
+    pdfRootsDirty = true;
+    lastPdfCanvasScanTs = 0;
+    lastPdfCanvasCount = -1;
+    lastPdfCanvasFirst = null;
+    lastPdfCanvasLast = null;
+    window.__ag_is_pdf_subtree = null;
+  });
 
