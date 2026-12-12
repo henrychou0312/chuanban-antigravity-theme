@@ -2,10 +2,10 @@
 /**
  * chuanban-antigravity-theme-patch · macOS CDP Theme & Live Metrics Daemon (core/daemon.mjs)
  *
- * 架构特性（v6.3.10 · macOS 专属 · 精简低内存版）：
+ * 架构特性（v6.3.16 · macOS 专属 · 精简低内存版）：
  * 1. 动态 Node 分级：
- *    - Node >= 22.0：完整启用昼夜双模式 8 套 SSoT 主题秒切及独立「跟随系统」开关、[ EN | 中文 ] 零重刷语言热切换、Google Sans Flex × 更纱黑体 UI / Anthropic Serif 字体体系、2438 条母语级汉化（含 Swarm 零闪烁护盾与右键菜单零 GC 汉化）、仿 Claude 紧凑右键浮窗卡片及无 Shell 安全浏览器/外部 IDE 桥接、构建期预编译 Blink CSS 分桶样式、渲染性能护盾（perfShield）、按需裁剪未启用模块（quotaBar / metrics / Swarm iframe）、宿主独占指纹门禁、死锁与冷启动兜底包自愈、Browser 级 CDP 事件发现及 CDP Opt-in 自动接力。
- *    - Node >= 22.13：当 `modules.metrics !== false` 时按需 `await import('node:sqlite')` 解锁底部实时会话指标胶囊（O(1) 增量尾行解析）；禁用指标或低版本 Node 时跳过加载并优雅降级。
+ *    - Node >= 22.0：完整启用昼夜双模式 8 套 SSoT 主题秒切及独立「跟随系统」开关、[ EN | 中文 ] 零重刷语言热切换、Google Sans Flex × 更纱黑体 UI / Anthropic Serif 字体体系、4391 条母语级汉化（含 Swarm 零闪烁护盾、权限分段按钮无损汉化与右键菜单零 GC 汉化）、仿 Claude 紧凑右键浮窗卡片（Antigravity 2.40.0 原生菜单透传）及无 Shell 安全浏览器/外部 IDE 桥接、零 `:has()` / O(1) PDF 隔离与构建期预编译 Blink CSS 分桶样式、渲染性能护盾（perfShield）、按需裁剪未启用模块（quotaBar / metrics / Swarm iframe）、官方 `agy usage --json` 流式解析与 90s 独立冷启动配额同步、宿主独占指纹门禁、死锁与冷启动兜底包自愈、Browser 级 CDP 事件发现及 CDP Opt-in 自动接力。
+ *    - Node >= 22.13：当 `modules.metrics !== false` 或开启 `quotaBar` + `quotaBarSmartRefresh` 时按需 `await import('node:sqlite')` 解锁底部实时会话指标胶囊与用量蓄水池追踪（O(1) 增量尾行解析）；两者皆禁用或低版本 Node 时跳过加载并优雅降级。
  * 2. 模块化与热重载：
  *    - 周期性检测 `user/config.json`、`user/custom.css`、`user/i18n.override.json` 的 mtime，
  *      用户修改 `user/` 层后 2.5 秒内自动重新构建签名并热更新至所有打开的 Antigravity 窗口。
@@ -23,6 +23,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { execFile, spawn, spawnSync } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 if (process.platform !== 'darwin') {
@@ -66,7 +67,12 @@ function shouldEnableSqliteForCurrentConfig() {
     const rawBootCfg = JSON.parse(fs.readFileSync(path.join(USER_DIR, 'config.json'), 'utf8').replace(/^\uFEFF/, ''));
     if (rawBootCfg?.enabled === false) return false;
     const bootMods = Object.assign({}, rawBootCfg?.features || {}, rawBootCfg?.modules || {});
-    if (bootMods.metrics === false || (bootMods.metrics === undefined && bootMods.metricsCapsule === false)) {
+    const metricsDisabled =
+      bootMods.metrics === false || (bootMods.metrics === undefined && bootMods.metricsCapsule === false);
+    const smartQuotaOn =
+      bootMods.quotaBar === true &&
+      normalizeQuotaSmartRefreshValue(rawBootCfg?.quotaBarSmartRefresh ?? bootMods.quotaBarSmartRefresh);
+    if (metricsDisabled && !smartQuotaOn) {
       return false;
     }
   } catch {}
@@ -255,7 +261,7 @@ function resolveActiveChannelEndpoints(channelMode = 'auto', userCfg = {}) {
 // ============================================================================
 // 2. 动态构建注入载荷（支持 core/ + user/ 实时合并与热更新签名）
 // ============================================================================
-const BASE_VERSION = '20261208-v6.3.10';
+const BASE_VERSION = '20261212-v6.3.16';
 let cachedBundleSig = '';
 let cachedInjectScript = '';
 let cachedIframeInjectScript = '';
@@ -296,6 +302,7 @@ let activeConfig = {
   preset: 'morandi',
   darkPreset: 'onyx',
   installedLocale: 'zh-CN',
+  quotaBarSmartRefresh: false,
   metricsMode: 'compact',
   contextLimit: 256000,
   contextLimitOverride: 0,
@@ -764,7 +771,8 @@ function broadcastQuotaBarEnabledToTargets(rawEnabled, excludeTargetId = null) {
   if (activeConfig.modules && typeof activeConfig.modules === 'object') {
     activeConfig.modules.quotaBar = wantEnabled;
   }
-  if (SAFE_MODE || wantEnabled !== cachedBundleQuotaBar) {
+  syncQuotaSmartRefreshGateState();
+  if (wantEnabled !== cachedBundleQuotaBar) {
     cachedBundleSig = '';
     rebuildBundleIfNeeded({ fromUiPersist: true });
   }
@@ -851,6 +859,100 @@ function persistQuotaBarEnabledToUserConfig(rawEnabled, skipNewDocSync = false) 
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     } catch {}
     logDaemonEvent(`persistQuotaBarEnabled error: ${err?.message || err}`);
+    return false;
+  }
+}
+
+function normalizeQuotaSmartRefreshValue(rawVal) {
+  if (rawVal === null || typeof rawVal === 'object') return false;
+  if (rawVal === true || rawVal === 1) return true;
+  const s = String(rawVal ?? '').trim().toLowerCase();
+  return s === 'true' || s === '1' || s === 'on' || s === 'yes';
+}
+
+function broadcastQuotaSmartRefreshToTargets(rawEnabled, excludeTargetId = null) {
+  if (!activeConfig.enabled) return;
+  const wantEnabled = SAFE_MODE ? false : normalizeQuotaSmartRefreshValue(rawEnabled);
+  activeConfig.quotaBarSmartRefresh = wantEnabled;
+  syncQuotaSmartRefreshGateState();
+  const expr = `window.__ag_set_host_quota_smart_refresh && window.__ag_set_host_quota_smart_refresh(${JSON.stringify(wantEnabled)}, false)`;
+  const tasks = [];
+  for (const [id, entry] of attachedTargets.entries()) {
+    if (!entry?.hostConfirmed) continue;
+    if (entry.updateNewDocScript) {
+      tasks.push(entry.updateNewDocScript().catch(() => {}));
+    }
+    if (wantEnabled && entry.type === 'page' && entry.syncMetricsForSession) {
+      tasks.push(entry.syncMetricsForSession(true).catch(() => {}));
+    }
+    if (!excludeTargetId || id !== excludeTargetId) {
+      if (entry.send && entry.type !== 'iframe') {
+        tasks.push(entry.send('Runtime.evaluate', { expression: expr, returnByValue: false }).catch(() => {}));
+      }
+    }
+  }
+  if (tasks.length > 0) {
+    void Promise.allSettled(tasks);
+  }
+}
+
+function persistQuotaSmartRefreshToUserConfig(rawEnabled, skipNewDocSync = false) {
+  if (SAFE_MODE) return false;
+  const wantEnabled = normalizeQuotaSmartRefreshValue(rawEnabled);
+  const cfgPath = path.join(USER_DIR, 'config.json');
+  const tmpPath = `${cfgPath}.tmp-${process.pid}-qbsr-${++cfgWriteSeq}`;
+  try {
+    if (!fs.existsSync(USER_DIR)) {
+      fs.mkdirSync(USER_DIR, { recursive: true, mode: 0o700 });
+      try {
+        fs.chmodSync(USER_DIR, 0o700);
+      } catch {}
+    } else {
+      try {
+        const curMode = fs.statSync(USER_DIR).mode & 0o777;
+        if ((curMode & 0o077) !== 0 && (curMode & 0o200) !== 0) {
+          fs.chmodSync(USER_DIR, curMode & 0o700);
+        }
+      } catch {}
+    }
+    let currentObj = {};
+    if (fs.existsSync(cfgPath)) {
+      let parsed = null;
+      try {
+        const rawText = fs.readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, '');
+        parsed = JSON.parse(rawText);
+      } catch (parseErr) {
+        logDaemonEvent(`persistQuotaSmartRefresh skipped: user/config.json unreadable (${parseErr?.message || parseErr})`);
+        return false;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return false;
+      }
+      currentObj = parsed;
+    }
+    if (
+      normalizeQuotaSmartRefreshValue(currentObj.quotaBarSmartRefresh) === wantEnabled &&
+      'quotaBarSmartRefresh' in currentObj
+    ) {
+      return true;
+    }
+    const updatedObj = Object.assign({}, currentObj, { quotaBarSmartRefresh: wantEnabled });
+    writePrivateUserConfigAtomicSync(tmpPath, cfgPath, `${JSON.stringify(updatedObj, null, 2)}\n`);
+    if (rebuildBundleIfNeeded({ fromUiPersist: true }) && !skipNewDocSync) {
+      const tasks = [];
+      for (const [, entry] of attachedTargets.entries()) {
+        if (entry?.hostConfirmed && entry.updateNewDocScript) {
+          tasks.push(entry.updateNewDocScript().catch(() => {}));
+        }
+      }
+      if (tasks.length > 0) void Promise.allSettled(tasks);
+    }
+    return true;
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    logDaemonEvent(`persistQuotaSmartRefresh error: ${err?.message || err}`);
     return false;
   }
 }
@@ -944,6 +1046,42 @@ const OFFICIAL_QUOTA_COOLDOWN_MS = 15000;
 const OFFICIAL_QUOTA_FAST_FAIL_COOLDOWN_MS = 4000;
 const OFFICIAL_QUOTA_TIMEOUT_MS = 16000;
 
+const QUOTA_RESERVOIR_WEIGHT_THRESHOLD = 60000;
+const QUOTA_RESERVOIR_CALLS_THRESHOLD = 8;
+const QUOTA_RESERVOIR_IDLE_SETTLE_MS = 8000;
+const QUOTA_SMART_AUTO_COOLDOWN_MS = 180000;
+const QUOTA_COLD_BOOT_STALE_SEC = 90;
+const QUOTA_COLD_BOOT_DELAY_MS = 2500;
+const QUOTA_SESSION_EMPTY_RESET_MS = 5000;
+const QUOTA_RESET_SETTLE_SEC = 5;
+const QUOTA_AUTO_FAIL_BACKOFF_MS = 120000;
+const QUOTA_CASCADE_BASELINE_CAP = 128;
+
+const quotaCascadeBaselines = new Map();
+const targetQuotaVisibility = new Map();
+const targetQuotaDraining = new Map();
+const quotaReservoirState = {
+  coldBootGateWasOpen: false,
+  gateWasOpen: false,
+  hadActiveHostSession: false,
+  emptyHostTargetsSinceMs: 0,
+  accumulatedWeight: 0,
+  accumulatedCalls: 0,
+  armed: false,
+  lastActivityMs: 0,
+  knownCachedUpdatedAtSec: 0,
+  knownResetSecs: new Set(),
+  lastTriggeredResetSec: 0,
+  pendingColdBoot: false,
+  coldBootEvaluated: false,
+  coldBootTimer: null,
+  settleTimer: null,
+  resetTimer: null,
+  lastAutoFailMs: 0,
+  autoHardBlockedCode: null,
+  autoRefreshInFlight: false
+};
+
 function isOfficialAgyExecutable(filePath) {
   try {
     const st = fs.statSync(filePath);
@@ -1007,25 +1145,7 @@ function parseOfficialAgyResetEpochSec(raw) {
   return sec;
 }
 
-function parseOfficialAgyUsagePayload(stdoutText) {
-  const trimmed = String(stdoutText || '').trim();
-  if (!trimmed) {
-    throw Object.assign(new Error('Empty response from agy usage'), { code: 'cli_empty' });
-  }
-  let parsed = null;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    const lastBrace = trimmed.lastIndexOf('}');
-    if (lastBrace >= 0) {
-      for (let idx = trimmed.indexOf('{'); idx >= 0 && idx < lastBrace; idx = trimmed.indexOf('{', idx + 1)) {
-        try {
-          parsed = JSON.parse(trimmed.slice(idx, lastBrace + 1));
-          break;
-        } catch {}
-      }
-    }
-  }
+function normalizeOfficialAgyUsagePayload(parsed) {
   if (!parsed || typeof parsed !== 'object') {
     throw Object.assign(new Error('Invalid JSON output from agy usage'), { code: 'cli_parse_error' });
   }
@@ -1065,6 +1185,28 @@ function parseOfficialAgyUsagePayload(stdoutText) {
   };
 }
 
+function parseOfficialAgyUsagePayload(stdoutText) {
+  const trimmed = String(stdoutText || '').trim();
+  if (!trimmed) {
+    throw Object.assign(new Error('Empty response from agy usage'), { code: 'cli_empty' });
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    const lastBrace = trimmed.lastIndexOf('}');
+    if (lastBrace >= 0) {
+      for (let idx = trimmed.indexOf('{'); idx >= 0 && idx < lastBrace; idx = trimmed.indexOf('{', idx + 1)) {
+        try {
+          parsed = JSON.parse(trimmed.slice(idx, lastBrace + 1));
+          break;
+        } catch {}
+      }
+    }
+  }
+  return normalizeOfficialAgyUsagePayload(parsed);
+}
+
 function classifyOfficialAgyExecError(err, stdout, stderr, timedOut = false) {
   const stderrStr = String(stderr || '').trim();
   const stdoutStr = String(stdout || '').trim();
@@ -1101,9 +1243,73 @@ function classifyOfficialAgyExecError(err, stdout, stderr, timedOut = false) {
   return { errorCode: 'cli_error', error: String(stderrStr || err?.message || 'cli_error').trim().slice(0, 240) };
 }
 
-function execOfficialAgyBinaryOnce(bin) {
+function tryParseEarlyOfficialAgyUsagePayload(stdoutText) {
+  const trimmed = String(stdoutText || '').trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+  let parsed = null;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  if (String(parsed.status || '').toUpperCase() !== 'SUCCESS') return null;
+  try {
+    const result = normalizeOfficialAgyUsagePayload(parsed);
+    return result.groups.length > 0 ? result : null;
+  } catch {
+    return null;
+  }
+}
+
+const OFFICIAL_QUOTA_DRAIN_GRACE_MS = 6500;
+const OFFICIAL_QUOTA_SIGKILL_ESCALATE_MS = 1500;
+const OFFICIAL_QUOTA_EXIT_PIPE_FLUSH_MS = 250;
+let drainingOfficialAgyState = null;
+
+async function waitForDrainingOfficialAgyChild() {
+  const current = drainingOfficialAgyState;
+  if (!current || !current.promise) return;
+  let capTimer = null;
+  try {
+    await Promise.race([
+      current.promise,
+      new Promise((r) => {
+        capTimer = setTimeout(() => {
+          capTimer = null;
+          try {
+            current.kill?.();
+          } catch {}
+          if (drainingOfficialAgyState === current) {
+            drainingOfficialAgyState = null;
+          }
+          r();
+        }, OFFICIAL_QUOTA_DRAIN_GRACE_MS + OFFICIAL_QUOTA_SIGKILL_ESCALATE_MS + 500);
+      })
+    ]);
+  } catch {} finally {
+    if (capTimer) clearTimeout(capTimer);
+  }
+}
+
+function createSafeUtf8ChunkDecoder() {
+  if (typeof StringDecoder === 'function') {
+    const dec = new StringDecoder('utf8');
+    return {
+      write: (buf) => dec.write(buf),
+      end: () => dec.end()
+    };
+  }
+  return {
+    write: (buf) => buf.toString('utf8'),
+    end: () => ''
+  };
+}
+
+async function execOfficialAgyBinaryOnce(bin) {
+  await waitForDrainingOfficialAgyChild();
   return new Promise((resolve) => {
-    const env = { ...process.env, NO_COLOR: '1' };
+    const env = { ...process.env, NO_COLOR: '1', AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
     const home = os.homedir();
     const extraPaths = [
       path.join(home, '.local', 'bin'),
@@ -1118,47 +1324,229 @@ function execOfficialAgyBinaryOnce(bin) {
     if (missing.length > 0) {
       env.PATH = [...missing, existing].filter(Boolean).join(':');
     }
+    const maxBuffer = 2 * 1024 * 1024;
+    const stdoutDecoder = createSafeUtf8ChunkDecoder();
+    const stderrDecoder = createSafeUtf8ChunkDecoder();
+    let settled = false;
+    let finalized = false;
     let timedOut = false;
-    const child = execFile(
-      bin.cmd,
-      ['usage', '--json'],
-      {
-        encoding: 'utf8',
-        maxBuffer: 2 * 1024 * 1024,
-        env
-      },
-      (err, stdout, stderr) => {
-        clearTimeout(killTimer);
-        if (err) {
-          const classified = classifyOfficialAgyExecError(err, stdout, stderr, timedOut);
-          resolve({
-            ok: false,
-            errorCode: classified.errorCode,
-            error: classified.error,
-            binaryPath: bin.cmd
-          });
-          return;
-        }
-        try {
-          const parsed = parseOfficialAgyUsagePayload(stdout);
-          resolve(Object.assign(parsed, { binaryPath: bin.cmd }));
-        } catch (parseErr) {
-          resolve({
-            ok: false,
-            errorCode: parseErr?.code || 'cli_parse_error',
-            error: String(parseErr?.message || parseErr).slice(0, 240),
-            binaryPath: bin.cmd
-          });
-        }
-      }
-    );
-    const killTimer = setTimeout(() => {
-      timedOut = true;
+    let maxBufferExceeded = false;
+    let stdout = '';
+    let stderr = '';
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let drainGraceTimer = null;
+    let sigkillTimer = null;
+    let exitPipeTimer = null;
+    let resolveDrain = null;
+    const drainPromise = new Promise((r) => {
+      resolveDrain = r;
+    });
+
+    const child = spawn(bin.cmd, ['usage', '--json'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env
+    });
+
+    const destroyChildPipes = () => {
+      try {
+        child.stdout?.destroy();
+      } catch {}
+      try {
+        child.stderr?.destroy();
+      } catch {}
+    };
+
+    const killChildTree = () => {
+      destroyChildPipes();
       try {
         child.kill('SIGTERM');
       } catch {}
+      if (!finalized && !sigkillTimer) {
+        sigkillTimer = setTimeout(() => {
+          sigkillTimer = null;
+          destroyChildPipes();
+          try {
+            child.kill('SIGKILL');
+          } catch {}
+          finalizeDrain();
+          if (!settled) {
+            const err = Object.assign(new Error('agy usage terminated by SIGKILL'), {
+              code: null,
+              signal: 'SIGKILL',
+              killed: true
+            });
+            const classified = classifyOfficialAgyExecError(err, stdout, stderr, timedOut);
+            settle({
+              ok: false,
+              errorCode: classified.errorCode,
+              error: classified.error,
+              binaryPath: bin.cmd
+            });
+          }
+        }, OFFICIAL_QUOTA_SIGKILL_ESCALATE_MS);
+        if (typeof sigkillTimer.unref === 'function') sigkillTimer.unref();
+      }
+    };
+
+    const finalizeDrain = () => {
+      if (finalized) return;
+      finalized = true;
+      if (drainGraceTimer) {
+        clearTimeout(drainGraceTimer);
+        drainGraceTimer = null;
+      }
+      if (sigkillTimer) {
+        clearTimeout(sigkillTimer);
+        sigkillTimer = null;
+      }
+      if (exitPipeTimer) {
+        clearTimeout(exitPipeTimer);
+        exitPipeTimer = null;
+      }
+      if (drainingOfficialAgyState && drainingOfficialAgyState.promise === drainPromise) {
+        drainingOfficialAgyState = null;
+      }
+      if (resolveDrain) {
+        const r = resolveDrain;
+        resolveDrain = null;
+        r();
+      }
+    };
+
+    const finishFromExitOrClose = (code, signal) => {
+      clearTimeout(killTimer);
+      finalizeDrain();
+      if (settled) return;
+      stdout += stdoutDecoder.end();
+      stderr += stderrDecoder.end();
+      if (timedOut || maxBufferExceeded || code !== 0 || signal) {
+        const msg = maxBufferExceeded
+          ? 'agy usage stdout exceeded maxBuffer'
+          : signal
+            ? `agy usage terminated by ${signal}`
+            : `agy usage exited with code ${code}`;
+        const err = Object.assign(new Error(msg), {
+          code,
+          signal,
+          killed: Boolean(timedOut || signal)
+        });
+        const classified = classifyOfficialAgyExecError(err, stdout, stderr, timedOut);
+        settle({
+          ok: false,
+          errorCode: classified.errorCode,
+          error: classified.error,
+          binaryPath: bin.cmd
+        });
+        return;
+      }
+      try {
+        const parsed = parseOfficialAgyUsagePayload(stdout);
+        settle(Object.assign(parsed, { binaryPath: bin.cmd }));
+      } catch (parseErr) {
+        settle({
+          ok: false,
+          errorCode: parseErr?.code || 'cli_parse_error',
+          error: String(parseErr?.message || parseErr).slice(0, 240),
+          binaryPath: bin.cmd
+        });
+      }
+    };
+
+    const settle = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    const onStdoutData = (chunk) => {
+      if (settled) return;
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > maxBuffer) {
+        maxBufferExceeded = true;
+        killChildTree();
+        return;
+      }
+      stdout += stdoutDecoder.write(chunk);
+      const early = tryParseEarlyOfficialAgyUsagePayload(stdout);
+      if (early) {
+        clearTimeout(killTimer);
+        child.stdout?.off('data', onStdoutData);
+        child.stderr?.off('data', onStderrData);
+        stdout = '';
+        stderr = '';
+        if (!finalized) {
+          drainingOfficialAgyState = { promise: drainPromise, kill: killChildTree };
+          drainGraceTimer = setTimeout(() => {
+            drainGraceTimer = null;
+            killChildTree();
+          }, OFFICIAL_QUOTA_DRAIN_GRACE_MS);
+          if (typeof drainGraceTimer.unref === 'function') drainGraceTimer.unref();
+        }
+        child.stdout?.resume();
+        child.stderr?.resume();
+        if (typeof child.stdout?.unref === 'function') child.stdout.unref();
+        if (typeof child.stderr?.unref === 'function') child.stderr.unref();
+        if (typeof child.unref === 'function') child.unref();
+        settle(Object.assign(early, { binaryPath: bin.cmd }));
+      }
+    };
+
+    const onStderrData = (chunk) => {
+      if (settled) return;
+      if (stderrBytes >= maxBuffer) return;
+      const remaining = maxBuffer - stderrBytes;
+      const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+      stderrBytes += slice.length;
+      stderr += stderrDecoder.write(slice);
+    };
+
+    child.stdout?.on('data', onStdoutData);
+    child.stderr?.on('data', onStderrData);
+
+    const killTimer = setTimeout(() => {
+      timedOut = true;
+      killChildTree();
     }, OFFICIAL_QUOTA_TIMEOUT_MS);
     if (typeof killTimer.unref === 'function') killTimer.unref();
+
+    child.on('error', (err) => {
+      clearTimeout(killTimer);
+      destroyChildPipes();
+      finalizeDrain();
+      if (settled) return;
+      stdout += stdoutDecoder.end();
+      stderr += stderrDecoder.end();
+      const classified = classifyOfficialAgyExecError(err, stdout, stderr, timedOut);
+      settle({
+        ok: false,
+        errorCode: classified.errorCode,
+        error: classified.error,
+        binaryPath: bin.cmd
+      });
+    });
+
+    child.on('exit', (code, signal) => {
+      clearTimeout(killTimer);
+      if (settled) {
+        destroyChildPipes();
+        finalizeDrain();
+        return;
+      }
+      if (!exitPipeTimer) {
+        exitPipeTimer = setTimeout(() => {
+          exitPipeTimer = null;
+          destroyChildPipes();
+          finishFromExitOrClose(code, signal);
+        }, OFFICIAL_QUOTA_EXIT_PIPE_FLUSH_MS);
+        if (typeof exitPipeTimer.unref === 'function') exitPipeTimer.unref();
+      }
+    });
+
+    child.on('close', (code, signal) => {
+      destroyChildPipes();
+      finishFromExitOrClose(code, signal);
+    });
   });
 }
 
@@ -1221,10 +1609,12 @@ async function queryOfficialQuotaViaAgyCli() {
     try {
       const res = await execOfficialAgyUsageOnce();
       if (res && res.ok && Array.isArray(res.groups) && res.groups.length > 0) {
+        const nowDoneMs = Date.now();
         lastOfficialQuotaResult = res;
-        lastOfficialQuotaSuccessMs = Date.now();
+        lastOfficialQuotaSuccessMs = nowDoneMs;
         lastOfficialQuotaFastFailResult = null;
         lastOfficialQuotaFastFailMs = 0;
+        onOfficialQuotaRefreshSucceeded(res, nowDoneMs);
       } else if (res && (res.errorCode === 'cli_outdated' || res.errorCode === 'cli_not_found')) {
         lastOfficialQuotaFastFailResult = res;
         lastOfficialQuotaFastFailMs = Date.now();
@@ -1235,6 +1625,632 @@ async function queryOfficialQuotaViaAgyCli() {
     }
   })();
   return inFlightOfficialQuotaPromise;
+}
+
+function isQuotaColdBootGateOpen() {
+  if (RUN_ONCE || SAFE_MODE) return false;
+  if (!activeConfig || !activeConfig.enabled) return false;
+  return activeConfig.modules?.quotaBar === true;
+}
+
+function isQuotaSmartRefreshGateOpen() {
+  if (!isQuotaColdBootGateOpen()) return false;
+  return activeConfig.quotaBarSmartRefresh === true;
+}
+
+function clearQuotaColdBootTimer() {
+  if (quotaReservoirState.coldBootTimer) {
+    clearTimeout(quotaReservoirState.coldBootTimer);
+    quotaReservoirState.coldBootTimer = null;
+  }
+}
+
+function clearQuotaSmartOnlyTimers() {
+  if (quotaReservoirState.settleTimer) {
+    clearTimeout(quotaReservoirState.settleTimer);
+    quotaReservoirState.settleTimer = null;
+  }
+  if (quotaReservoirState.resetTimer) {
+    clearTimeout(quotaReservoirState.resetTimer);
+    quotaReservoirState.resetTimer = null;
+  }
+}
+
+function clearQuotaSmartRefreshTimers() {
+  clearQuotaColdBootTimer();
+  clearQuotaSmartOnlyTimers();
+}
+
+function resetQuotaColdBootSessionState({ clearAutoBlock = false } = {}) {
+  clearQuotaColdBootTimer();
+  quotaReservoirState.pendingColdBoot = false;
+  quotaReservoirState.coldBootEvaluated = false;
+  quotaReservoirState.hadActiveHostSession = false;
+  quotaReservoirState.emptyHostTargetsSinceMs = 0;
+  if (clearAutoBlock) {
+    quotaReservoirState.lastAutoFailMs = 0;
+    quotaReservoirState.autoHardBlockedCode = null;
+  }
+}
+
+function clearQuotaSmartOnlyRuntimeState({ resetBaselines = false } = {}) {
+  clearQuotaSmartOnlyTimers();
+  quotaReservoirState.accumulatedWeight = 0;
+  quotaReservoirState.accumulatedCalls = 0;
+  quotaReservoirState.armed = false;
+  if (resetBaselines) {
+    quotaCascadeBaselines.clear();
+  }
+}
+
+function clearQuotaReservoirRuntimeState({ resetBaselines = false } = {}) {
+  resetQuotaColdBootSessionState({ clearAutoBlock: true });
+  clearQuotaSmartOnlyRuntimeState({ resetBaselines });
+}
+
+function pruneStaleQuotaTargetMaps() {
+  for (const id of targetQuotaVisibility.keys()) {
+    if (!attachedTargets.has(id)) targetQuotaVisibility.delete(id);
+  }
+  for (const id of targetQuotaDraining.keys()) {
+    if (!attachedTargets.has(id)) targetQuotaDraining.delete(id);
+  }
+}
+
+function hasAnyAttachedHostPageTarget() {
+  for (const [, entry] of attachedTargets.entries()) {
+    if (!entry?.hostConfirmed || entry.type !== 'page') continue;
+    if (entry.ws && entry.ws.readyState !== WebSocket.OPEN) continue;
+    return true;
+  }
+  return false;
+}
+
+function observeQuotaClientSessionLifecycle(
+  { reachableChannelCount = 0, attachingCount = 0, liveBrowserWatcherCount = 0, eventDiscoveryEnabled = true } = {},
+  nowMs = Date.now()
+) {
+  pruneStaleQuotaTargetMaps();
+  if (hasAnyAttachedHostPageTarget()) {
+    quotaReservoirState.hadActiveHostSession = true;
+    quotaReservoirState.emptyHostTargetsSinceMs = 0;
+    return false;
+  }
+  if (attachingCount > 0) {
+    return false;
+  }
+  const hasSessionMarker =
+    quotaReservoirState.hadActiveHostSession ||
+    quotaReservoirState.coldBootEvaluated ||
+    quotaReservoirState.pendingColdBoot ||
+    Boolean(quotaReservoirState.coldBootTimer);
+  if (!hasSessionMarker) {
+    quotaReservoirState.emptyHostTargetsSinceMs = 0;
+    return false;
+  }
+  if (eventDiscoveryEnabled && liveBrowserWatcherCount <= 0 && reachableChannelCount <= 0) {
+    resetQuotaColdBootSessionState({ clearAutoBlock: true });
+    clearQuotaSmartOnlyRuntimeState({ resetBaselines: false });
+    return true;
+  }
+  if (quotaReservoirState.emptyHostTargetsSinceMs <= 0) {
+    quotaReservoirState.emptyHostTargetsSinceMs = nowMs;
+    return false;
+  }
+  if (nowMs - quotaReservoirState.emptyHostTargetsSinceMs >= QUOTA_SESSION_EMPTY_RESET_MS) {
+    resetQuotaColdBootSessionState({ clearAutoBlock: true });
+    if (reachableChannelCount <= 0 && liveBrowserWatcherCount <= 0) {
+      clearQuotaSmartOnlyRuntimeState({ resetBaselines: false });
+    }
+    return true;
+  }
+  return false;
+}
+
+function hasAnyVisibleQuotaTarget() {
+  pruneStaleQuotaTargetMaps();
+  for (const [id, entry] of attachedTargets.entries()) {
+    if (!entry?.hostConfirmed || entry.type !== 'page') continue;
+    if (entry.ws && entry.ws.readyState !== WebSocket.OPEN) continue;
+    const vis = targetQuotaVisibility.get(id);
+    if (vis && vis.visible === true) return true;
+  }
+  return false;
+}
+
+function hasAnyQuotaTargetDraining() {
+  pruneStaleQuotaTargetMaps();
+  for (const [id, isDraining] of targetQuotaDraining.entries()) {
+    if (!isDraining) continue;
+    const entry = attachedTargets.get(id);
+    if (entry?.hostConfirmed && entry.type === 'page') return true;
+  }
+  return false;
+}
+
+function setQuotaTargetDrainingState(targetId, isDraining) {
+  const prev = Boolean(targetQuotaDraining.get(targetId));
+  const next = Boolean(isDraining);
+  if (next) {
+    targetQuotaDraining.set(targetId, true);
+  } else {
+    targetQuotaDraining.delete(targetId);
+  }
+  if (prev && !next && quotaReservoirState.armed && isQuotaSmartRefreshGateOpen()) {
+    scheduleQuotaReservoirSettleCheck();
+  }
+}
+
+function getEffectiveLastQuotaUpdatedAtSec(nowMs = Date.now()) {
+  const nowSec = Math.floor(nowMs / 1000);
+  const daemonSec = Number(lastOfficialQuotaResult?.updatedAtSec) || 0;
+  const knownSec = Number(quotaReservoirState.knownCachedUpdatedAtSec) || 0;
+  const best = Math.max(daemonSec, knownSec);
+  return best > 0 ? Math.min(best, nowSec) : 0;
+}
+
+function getEffectiveLastQuotaSuccessMs(nowMs = Date.now()) {
+  const secMs = getEffectiveLastQuotaUpdatedAtSec(nowMs) * 1000;
+  const best = Math.max(lastOfficialQuotaSuccessMs, secMs);
+  return best > 0 ? Math.min(best, nowMs) : 0;
+}
+
+function trimKnownQuotaResetSecs() {
+  if (quotaReservoirState.knownResetSecs.size > 32) {
+    const sorted = Array.from(quotaReservoirState.knownResetSecs).sort((a, b) => a - b);
+    quotaReservoirState.knownResetSecs.clear();
+    for (const s of sorted.slice(-16)) quotaReservoirState.knownResetSecs.add(s);
+  }
+}
+
+function ingestKnownQuotaResetSecsFromGroups(groups) {
+  if (!Array.isArray(groups)) return;
+  for (const g of groups) {
+    const buckets = Array.isArray(g?.buckets) ? g.buckets : [];
+    for (const b of buckets) {
+      const sec = Number(b?.resetSec);
+      if (Number.isFinite(sec) && sec > 86400 && sec < 4102444800) {
+        quotaReservoirState.knownResetSecs.add(Math.floor(sec));
+      }
+    }
+  }
+  trimKnownQuotaResetSecs();
+}
+
+function findDueQuotaResetCrossoverSec(nowMs = Date.now()) {
+  if (quotaReservoirState.knownResetSecs.size === 0) return 0;
+  const nowSec = Math.floor(nowMs / 1000);
+  const lastUpdatedSec = getEffectiveLastQuotaUpdatedAtSec(nowMs);
+  let dueSec = 0;
+  for (const resetSec of quotaReservoirState.knownResetSecs) {
+    if (nowSec >= resetSec + QUOTA_RESET_SETTLE_SEC) {
+      if (lastUpdatedSec < resetSec && quotaReservoirState.lastTriggeredResetSec < resetSec) {
+        if (resetSec > dueSec) dueSec = resetSec;
+      }
+    }
+  }
+  return dueSec;
+}
+
+function scheduleNextQuotaResetCrossoverTimer(nowMs = Date.now()) {
+  if (quotaReservoirState.resetTimer) {
+    clearTimeout(quotaReservoirState.resetTimer);
+    quotaReservoirState.resetTimer = null;
+  }
+  if (!isQuotaSmartRefreshGateOpen() || quotaReservoirState.knownResetSecs.size === 0) return;
+  quotaReservoirState.coldBootGateWasOpen = true;
+  quotaReservoirState.gateWasOpen = true;
+  const nowSec = Math.floor(nowMs / 1000);
+  const lastUpdatedSec = getEffectiveLastQuotaUpdatedAtSec(nowMs);
+  let nextTargetSec = 0;
+  for (const resetSec of quotaReservoirState.knownResetSecs) {
+    if (resetSec <= lastUpdatedSec || resetSec <= quotaReservoirState.lastTriggeredResetSec) continue;
+    const fireSec = resetSec + QUOTA_RESET_SETTLE_SEC;
+    if (fireSec <= nowSec) {
+      nextTargetSec = fireSec;
+      break;
+    }
+    if (nextTargetSec === 0 || fireSec < nextTargetSec) {
+      nextTargetSec = fireSec;
+    }
+  }
+  if (nextTargetSec <= 0) return;
+  const remFailMs =
+    quotaReservoirState.lastAutoFailMs > 0
+      ? Math.max(0, QUOTA_AUTO_FAIL_BACKOFF_MS - (nowMs - quotaReservoirState.lastAutoFailMs))
+      : 0;
+  const delayMs = Math.max(100, remFailMs, Math.min(2147483647, nextTargetSec * 1000 - nowMs + 50));
+  quotaReservoirState.resetTimer = setTimeout(() => {
+    quotaReservoirState.resetTimer = null;
+    void evaluateQuotaSmartRefresh('reset_crossover');
+  }, delayMs);
+  if (typeof quotaReservoirState.resetTimer.unref === 'function') {
+    quotaReservoirState.resetTimer.unref();
+  }
+}
+
+function onOfficialQuotaRefreshSucceeded(res, nowMs = Date.now()) {
+  if (quotaReservoirState.coldBootTimer) {
+    clearTimeout(quotaReservoirState.coldBootTimer);
+    quotaReservoirState.coldBootTimer = null;
+  }
+  if (quotaReservoirState.settleTimer) {
+    clearTimeout(quotaReservoirState.settleTimer);
+    quotaReservoirState.settleTimer = null;
+  }
+  quotaReservoirState.accumulatedWeight = 0;
+  quotaReservoirState.accumulatedCalls = 0;
+  quotaReservoirState.armed = false;
+  quotaReservoirState.pendingColdBoot = false;
+  quotaReservoirState.coldBootEvaluated = true;
+  quotaReservoirState.lastAutoFailMs = 0;
+  quotaReservoirState.autoHardBlockedCode = null;
+  const updatedSec = Number(res?.updatedAtSec) || Math.floor(nowMs / 1000);
+  if (updatedSec > quotaReservoirState.knownCachedUpdatedAtSec) {
+    quotaReservoirState.knownCachedUpdatedAtSec = updatedSec;
+  }
+  quotaReservoirState.knownResetSecs.clear();
+  ingestKnownQuotaResetSecsFromGroups(res?.groups);
+  scheduleNextQuotaResetCrossoverTimer(nowMs);
+}
+
+function broadcastOfficialQuotaResultToAllPages(payload) {
+  const expr = `window.__ag_on_official_quota_result && window.__ag_on_official_quota_result(${JSON.stringify(payload)})`;
+  for (const [, entry] of attachedTargets.entries()) {
+    if (entry?.hostConfirmed && entry.send && entry.type !== 'iframe') {
+      entry.send('Runtime.evaluate', { expression: expr, returnByValue: false }).catch(() => {});
+    }
+  }
+}
+
+function computeQuotaEquivalentWeightDelta(dOut, dIn, dCache) {
+  const tenths = Math.max(0, dOut) * 50 + Math.max(0, dIn) * 10 + Math.max(0, dCache) * 1;
+  return Math.round(tenths) / 10;
+}
+
+function recordQuotaReservoirObservation(cascadeId, totals, { nowMs = Date.now(), isIncomplete = false } = {}) {
+  if (!cascadeId || !totals || typeof totals !== 'object') return { initialized: false, deltaWeight: 0, deltaCalls: 0 };
+  const calls = Math.max(0, Math.floor(Number(totals.calls) || 0));
+  const inTok = Math.max(0, Math.floor(Number(totals.inTok) || 0));
+  const cacheTok = Math.max(0, Math.floor(Number(totals.cacheTok) || 0));
+  const billedOut = Math.max(0, Math.floor(Number(totals.billedOut) || 0));
+
+  const existing = quotaCascadeBaselines.get(cascadeId);
+  if (!existing) {
+    if (quotaCascadeBaselines.size >= QUOTA_CASCADE_BASELINE_CAP) {
+      const oldestKey = quotaCascadeBaselines.keys().next().value;
+      if (oldestKey !== undefined) quotaCascadeBaselines.delete(oldestKey);
+    }
+    quotaCascadeBaselines.set(cascadeId, {
+      calls,
+      inTok,
+      cacheTok,
+      billedOut,
+      provisional: Boolean(isIncomplete)
+    });
+    return { initialized: true, deltaWeight: 0, deltaCalls: 0 };
+  }
+
+  // Promote MRU order and compute monotonic high-water positive delta only
+  quotaCascadeBaselines.delete(cascadeId);
+  const wasProvisional = Boolean(existing.provisional);
+  const dCalls = Math.max(0, calls - existing.calls);
+  const dIn = Math.max(0, inTok - existing.inTok);
+  const dCache = Math.max(0, cacheTok - existing.cacheTok);
+  const dOut = Math.max(0, billedOut - existing.billedOut);
+  const updatedBase = {
+    calls: Math.max(existing.calls, calls),
+    inTok: Math.max(existing.inTok, inTok),
+    cacheTok: Math.max(existing.cacheTok, cacheTok),
+    billedOut: Math.max(existing.billedOut, billedOut),
+    provisional: Boolean(isIncomplete)
+  };
+  quotaCascadeBaselines.set(cascadeId, updatedBase);
+
+  // While subagent lineage index is draining or sealing its first complete backfill frame, advance baseline without charging reservoir
+  if (isIncomplete || wasProvisional) {
+    return { initialized: false, deltaWeight: 0, deltaCalls: 0 };
+  }
+
+  const deltaWeight = computeQuotaEquivalentWeightDelta(dOut, dIn, dCache);
+  if (dCalls <= 0 && deltaWeight <= 0) {
+    return { initialized: false, deltaWeight: 0, deltaCalls: 0 };
+  }
+
+  quotaReservoirState.lastActivityMs = nowMs;
+  if (!isQuotaSmartRefreshGateOpen()) {
+    return { initialized: false, deltaWeight: 0, deltaCalls: 0 };
+  }
+  quotaReservoirState.coldBootGateWasOpen = true;
+  quotaReservoirState.gateWasOpen = true;
+
+  quotaReservoirState.accumulatedCalls += dCalls;
+  quotaReservoirState.accumulatedWeight = Math.round((quotaReservoirState.accumulatedWeight + deltaWeight) * 10) / 10;
+  if (
+    quotaReservoirState.accumulatedWeight >= QUOTA_RESERVOIR_WEIGHT_THRESHOLD ||
+    quotaReservoirState.accumulatedCalls >= QUOTA_RESERVOIR_CALLS_THRESHOLD
+  ) {
+    quotaReservoirState.armed = true;
+  }
+  if (quotaReservoirState.armed) {
+    scheduleQuotaReservoirSettleCheck(nowMs);
+  }
+  return { initialized: false, deltaWeight, deltaCalls: dCalls };
+}
+
+function scheduleQuotaReservoirSettleCheck(nowMs = Date.now()) {
+  if (quotaReservoirState.settleTimer) {
+    clearTimeout(quotaReservoirState.settleTimer);
+    quotaReservoirState.settleTimer = null;
+  }
+  if (!isQuotaSmartRefreshGateOpen() || !quotaReservoirState.armed) return;
+  if (quotaReservoirState.autoHardBlockedCode) return;
+
+  const sinceActivity = quotaReservoirState.lastActivityMs > 0 ? nowMs - quotaReservoirState.lastActivityMs : QUOTA_RESERVOIR_IDLE_SETTLE_MS;
+  const remSettleMs = Math.max(0, QUOTA_RESERVOIR_IDLE_SETTLE_MS - sinceActivity);
+  const lastSuccMs = getEffectiveLastQuotaSuccessMs(nowMs);
+  const remCooldownMs = lastSuccMs > 0 ? Math.max(0, QUOTA_SMART_AUTO_COOLDOWN_MS - (nowMs - lastSuccMs)) : 0;
+  const remFailMs =
+    quotaReservoirState.lastAutoFailMs > 0
+      ? Math.max(0, QUOTA_AUTO_FAIL_BACKOFF_MS - (nowMs - quotaReservoirState.lastAutoFailMs))
+      : 0;
+  const drainHoldMs = hasAnyQuotaTargetDraining() ? 1500 : 0;
+  const waitMs = Math.max(50, remSettleMs, remCooldownMs, remFailMs, drainHoldMs);
+
+  quotaReservoirState.settleTimer = setTimeout(() => {
+    quotaReservoirState.settleTimer = null;
+    void evaluateQuotaSmartRefresh('reservoir');
+  }, waitMs);
+  if (typeof quotaReservoirState.settleTimer.unref === 'function') {
+    quotaReservoirState.settleTimer.unref();
+  }
+}
+
+function scheduleQuotaColdBootCheck(nowMs = Date.now()) {
+  if (!isQuotaColdBootGateOpen()) return;
+  quotaReservoirState.coldBootGateWasOpen = true;
+  if (hasAnyAttachedHostPageTarget()) {
+    quotaReservoirState.hadActiveHostSession = true;
+    quotaReservoirState.emptyHostTargetsSinceMs = 0;
+  }
+  if (quotaReservoirState.coldBootEvaluated || quotaReservoirState.autoHardBlockedCode) return;
+  const nowSec = Math.floor(nowMs / 1000);
+  const lastUpdatedSec = getEffectiveLastQuotaUpdatedAtSec(nowMs);
+  if (lastUpdatedSec > 0 && nowSec - lastUpdatedSec < QUOTA_COLD_BOOT_STALE_SEC) {
+    quotaReservoirState.pendingColdBoot = false;
+    quotaReservoirState.coldBootEvaluated = true;
+    return;
+  }
+  quotaReservoirState.pendingColdBoot = true;
+  if (!hasAnyVisibleQuotaTarget()) return;
+  if (quotaReservoirState.coldBootTimer) return;
+  quotaReservoirState.coldBootTimer = setTimeout(() => {
+    quotaReservoirState.coldBootTimer = null;
+    void evaluateQuotaSmartRefresh('cold_boot');
+  }, QUOTA_COLD_BOOT_DELAY_MS);
+  if (typeof quotaReservoirState.coldBootTimer.unref === 'function') {
+    quotaReservoirState.coldBootTimer.unref();
+  }
+}
+
+async function triggerSmartAutoOfficialQuotaRefresh(reason) {
+  const requiredGateOpen = reason === 'cold_boot' ? isQuotaColdBootGateOpen() : isQuotaSmartRefreshGateOpen();
+  if (!requiredGateOpen) return { ok: false, skipped: 'gate_closed' };
+  if (!hasAnyVisibleQuotaTarget()) return { ok: false, skipped: 'no_visible_target' };
+  if (quotaReservoirState.autoRefreshInFlight || inFlightOfficialQuotaPromise) {
+    if (inFlightOfficialQuotaPromise && !quotaReservoirState.autoRefreshInFlight) {
+      void inFlightOfficialQuotaPromise.finally(() => {
+        if (!isQuotaSmartRefreshGateOpen()) return;
+        if (quotaReservoirState.armed) scheduleQuotaReservoirSettleCheck();
+        if (findDueQuotaResetCrossoverSec() > 0) scheduleNextQuotaResetCrossoverTimer();
+      });
+    }
+    return { ok: false, skipped: 'in_flight' };
+  }
+  quotaReservoirState.autoRefreshInFlight = true;
+  try {
+    const res = await queryOfficialQuotaViaAgyCli();
+    if (res && res.ok && Array.isArray(res.groups) && res.groups.length > 0) {
+      const payload = Object.assign({ reqId: '', autoRefresh: true, autoReason: reason }, res);
+      broadcastOfficialQuotaResultToAllPages(payload);
+      return res;
+    }
+    const code = res?.errorCode || 'cli_error';
+    if (code === 'cli_not_found' || code === 'cli_outdated' || code === 'cli_not_logged_in') {
+      quotaReservoirState.autoHardBlockedCode = code;
+      clearQuotaSmartRefreshTimers();
+    } else {
+      quotaReservoirState.lastAutoFailMs = Date.now();
+      if (isQuotaSmartRefreshGateOpen()) {
+        if (quotaReservoirState.armed) {
+          scheduleQuotaReservoirSettleCheck();
+        }
+        if (findDueQuotaResetCrossoverSec() > 0) {
+          scheduleNextQuotaResetCrossoverTimer();
+        }
+      }
+    }
+    return res || { ok: false, errorCode: code };
+  } finally {
+    quotaReservoirState.autoRefreshInFlight = false;
+  }
+}
+
+async function evaluateQuotaSmartRefresh(reason = 'reservoir', nowMs = Date.now()) {
+  if (!isQuotaColdBootGateOpen()) {
+    clearQuotaReservoirRuntimeState({ resetBaselines: false });
+    return { triggered: false, reason: 'gate_closed' };
+  }
+  const smartOpen = isQuotaSmartRefreshGateOpen();
+  if (!smartOpen) {
+    clearQuotaSmartOnlyRuntimeState({ resetBaselines: false });
+    const hasPendingColdBoot = quotaReservoirState.pendingColdBoot && !quotaReservoirState.coldBootEvaluated;
+    if (reason !== 'cold_boot' && !hasPendingColdBoot) {
+      return { triggered: false, reason: 'gate_closed' };
+    }
+  }
+  if (quotaReservoirState.autoHardBlockedCode) {
+    return { triggered: false, reason: 'hard_blocked' };
+  }
+  if (
+    quotaReservoirState.lastAutoFailMs > 0 &&
+    nowMs - quotaReservoirState.lastAutoFailMs < QUOTA_AUTO_FAIL_BACKOFF_MS
+  ) {
+    if (smartOpen) {
+      if (quotaReservoirState.armed) scheduleQuotaReservoirSettleCheck(nowMs);
+      if (findDueQuotaResetCrossoverSec(nowMs) > 0) scheduleNextQuotaResetCrossoverTimer(nowMs);
+    }
+    return { triggered: false, reason: 'fail_backoff' };
+  }
+  if (!hasAnyVisibleQuotaTarget()) {
+    return { triggered: false, reason: 'visibility_hold' };
+  }
+
+  // Priority 1: Bucket reset window crossover (not subject to 180s reservoir cooldown, only 15s base cooldown)
+  const dueResetSec = smartOpen ? findDueQuotaResetCrossoverSec(nowMs) : 0;
+  if (dueResetSec > 0) {
+    const lastSuccMs = getEffectiveLastQuotaSuccessMs(nowMs);
+    if (lastSuccMs > 0 && nowMs - lastSuccMs < OFFICIAL_QUOTA_COOLDOWN_MS) {
+      if (quotaReservoirState.resetTimer) {
+        clearTimeout(quotaReservoirState.resetTimer);
+        quotaReservoirState.resetTimer = null;
+      }
+      const remBaseMs = Math.max(100, OFFICIAL_QUOTA_COOLDOWN_MS - (nowMs - lastSuccMs) + 50);
+      quotaReservoirState.resetTimer = setTimeout(() => {
+        quotaReservoirState.resetTimer = null;
+        void evaluateQuotaSmartRefresh('reset_crossover');
+      }, remBaseMs);
+      if (typeof quotaReservoirState.resetTimer.unref === 'function') {
+        quotaReservoirState.resetTimer.unref();
+      }
+      return { triggered: false, reason: 'base_cooldown' };
+    }
+    const res = await triggerSmartAutoOfficialQuotaRefresh('reset_crossover');
+    if (res?.ok) {
+      quotaReservoirState.lastTriggeredResetSec = Math.max(quotaReservoirState.lastTriggeredResetSec, dueResetSec);
+      scheduleNextQuotaResetCrossoverTimer();
+    } else if (quotaReservoirState.autoHardBlockedCode) {
+      quotaReservoirState.lastTriggeredResetSec = Math.max(quotaReservoirState.lastTriggeredResetSec, dueResetSec);
+    }
+    return { triggered: Boolean(res?.ok), reason: 'reset_crossover' };
+  }
+
+  // Priority 2: Client session cold-boot hydration (>= 90s short cooldown or empty, decoupled from smartRefresh)
+  if (quotaReservoirState.pendingColdBoot && !quotaReservoirState.coldBootEvaluated) {
+    const nowSec = Math.floor(nowMs / 1000);
+    const lastUpdatedSec = getEffectiveLastQuotaUpdatedAtSec(nowMs);
+    quotaReservoirState.pendingColdBoot = false;
+    quotaReservoirState.coldBootEvaluated = true;
+    if (lastUpdatedSec <= 0 || nowSec - lastUpdatedSec >= QUOTA_COLD_BOOT_STALE_SEC) {
+      const res = await triggerSmartAutoOfficialQuotaRefresh('cold_boot');
+      return { triggered: Boolean(res?.ok), reason: 'cold_boot' };
+    }
+  }
+
+  // Priority 3: Token budget reservoir full + idle settle >= 8s + cooldown >= 180s
+  if (smartOpen && quotaReservoirState.armed) {
+    if (hasAnyQuotaTargetDraining()) {
+      scheduleQuotaReservoirSettleCheck(nowMs);
+      return { triggered: false, reason: 'draining_hold' };
+    }
+    const sinceActivity =
+      quotaReservoirState.lastActivityMs > 0 ? nowMs - quotaReservoirState.lastActivityMs : QUOTA_RESERVOIR_IDLE_SETTLE_MS;
+    if (sinceActivity < QUOTA_RESERVOIR_IDLE_SETTLE_MS) {
+      scheduleQuotaReservoirSettleCheck(nowMs);
+      return { triggered: false, reason: 'idle_settle_pending' };
+    }
+    const lastSuccMs = getEffectiveLastQuotaSuccessMs(nowMs);
+    if (lastSuccMs > 0 && nowMs - lastSuccMs < QUOTA_SMART_AUTO_COOLDOWN_MS) {
+      scheduleQuotaReservoirSettleCheck(nowMs);
+      return { triggered: false, reason: 'auto_cooldown_pending' };
+    }
+    const res = await triggerSmartAutoOfficialQuotaRefresh('reservoir');
+    return { triggered: Boolean(res?.ok), reason: 'reservoir' };
+  }
+
+  return { triggered: false, reason: 'idle' };
+}
+
+function handleQuotaVisibilityReport(targetId, rawPayload, nowMs = Date.now()) {
+  let data = {};
+  try {
+    data = typeof rawPayload === 'string' && rawPayload ? JSON.parse(rawPayload) : rawPayload || {};
+  } catch {
+    return;
+  }
+  const visible = data?.visible === true;
+  targetQuotaVisibility.set(targetId, { visible, updatedAtMs: nowMs });
+  if (hasAnyAttachedHostPageTarget()) {
+    quotaReservoirState.hadActiveHostSession = true;
+    quotaReservoirState.emptyHostTargetsSinceMs = 0;
+  }
+
+  const nowSec = Math.floor(nowMs / 1000);
+  const reportedCachedSec = Math.floor(Number(data?.cachedUpdatedAtSec) || 0);
+  if (reportedCachedSec > 86400 && reportedCachedSec <= nowSec + 60) {
+    const clampedSec = Math.min(reportedCachedSec, nowSec);
+    if (clampedSec > quotaReservoirState.knownCachedUpdatedAtSec) {
+      quotaReservoirState.knownCachedUpdatedAtSec = clampedSec;
+    }
+  }
+  if (Array.isArray(data?.resetSecs)) {
+    const limit = Math.min(16, data.resetSecs.length);
+    for (let i = 0; i < limit; i++) {
+      const sec = Math.floor(Number(data.resetSecs[i]) || 0);
+      if (sec > 86400 && sec < 4102444800) quotaReservoirState.knownResetSecs.add(sec);
+    }
+    trimKnownQuotaResetSecs();
+  }
+
+  if (!isQuotaColdBootGateOpen()) return;
+  quotaReservoirState.coldBootGateWasOpen = true;
+  const smartOpen = isQuotaSmartRefreshGateOpen();
+  if (smartOpen) {
+    quotaReservoirState.gateWasOpen = true;
+    scheduleNextQuotaResetCrossoverTimer(nowMs);
+  }
+
+  if (visible) {
+    if (!quotaReservoirState.coldBootEvaluated) {
+      scheduleQuotaColdBootCheck(nowMs);
+    }
+    if (smartOpen && (findDueQuotaResetCrossoverSec(nowMs) > 0 || quotaReservoirState.armed)) {
+      void evaluateQuotaSmartRefresh('visibility_resume', nowMs);
+    }
+  }
+}
+
+function syncQuotaSmartRefreshGateState(nowMs = Date.now()) {
+  const coldOpenNow = isQuotaColdBootGateOpen();
+  const wasColdOpen = quotaReservoirState.coldBootGateWasOpen;
+  quotaReservoirState.coldBootGateWasOpen = coldOpenNow;
+
+  const smartOpenNow = isQuotaSmartRefreshGateOpen();
+  const wasSmartOpen = quotaReservoirState.gateWasOpen;
+  quotaReservoirState.gateWasOpen = smartOpenNow;
+
+  if (!coldOpenNow) {
+    clearQuotaReservoirRuntimeState({ resetBaselines: false });
+    return;
+  }
+  if (!wasColdOpen) {
+    resetQuotaColdBootSessionState({ clearAutoBlock: true });
+    scheduleQuotaColdBootCheck(nowMs);
+  }
+  if (!smartOpenNow) {
+    clearQuotaSmartOnlyRuntimeState({ resetBaselines: false });
+    return;
+  }
+  if (!wasSmartOpen) {
+    const metricsContinuouslyTracked = Boolean(activeConfig?.modules?.metrics);
+    clearQuotaSmartOnlyRuntimeState({ resetBaselines: !metricsContinuouslyTracked });
+    quotaReservoirState.lastAutoFailMs = 0;
+    quotaReservoirState.autoHardBlockedCode = null;
+    if (!quotaReservoirState.coldBootEvaluated) {
+      scheduleQuotaColdBootCheck(nowMs);
+    }
+    scheduleNextQuotaResetCrossoverTimer(nowMs);
+  }
 }
 
 const BROWSER_PREVIEW_EXT_WHITELIST_RE = /^\.(html?|pdf|svg)$/i;
@@ -1713,6 +2729,8 @@ function rebuildBundleIfNeeded(opts = {}) {
   const prevActivePreset = activeConfig ? activeConfig.preset : null;
   const prevActiveDarkPreset = activeConfig ? activeConfig.darkPreset : null;
   const prevActiveI18nEnabled = activeConfig?.modules ? activeConfig.modules.i18n !== false : null;
+  const prevActiveQuotaBarEnabled = activeConfig?.modules ? activeConfig.modules.quotaBar === true : null;
+  const prevActiveQuotaSmartRefresh = activeConfig ? activeConfig.quotaBarSmartRefresh === true : null;
   if (activeConfig && preset !== prevActivePreset) {
     targetLightPresets.clear();
   }
@@ -1860,6 +2878,37 @@ function rebuildBundleIfNeeded(opts = {}) {
     normalizedSelectors.excludeI18n +=
       ', [data-testid="sidebar-agent-row-summary"], [data-testid="conversation-hover-card-machine-name"], [data-testid="mobile-deployment-name"], [data-testid="breadcrumb-collapsible-label"]';
   }
+  if (
+    typeof normalizedSelectors.excludeI18n === 'string' &&
+    normalizedSelectors.excludeI18n.trim() &&
+    !normalizedSelectors.excludeI18n.includes('sidebar-agent-row-provisioning-status')
+  ) {
+    normalizedSelectors.excludeI18n += ', [data-testid="sidebar-agent-row-provisioning-status"]';
+  }
+  if (
+    typeof normalizedSelectors.excludeI18n === 'string' &&
+    normalizedSelectors.excludeI18n.trim() &&
+    !normalizedSelectors.excludeI18n.includes('.pdf-viewport')
+  ) {
+    let pdfExtra = '';
+    for (const pdfTok of [
+      '.pdf-sdk-root',
+      '.pdf-viewer',
+      '.pdfViewer',
+      '.pdf-viewport',
+      '.page-container',
+      '.textLayer',
+      '.annotationLayer',
+      '.canvasWrapper',
+      '[data-page-number]',
+      'canvas'
+    ]) {
+      if (!normalizedSelectors.excludeI18n.includes(pdfTok)) {
+        pdfExtra += `, ${pdfTok}`;
+      }
+    }
+    normalizedSelectors.excludeI18n += pdfExtra;
+  }
 
   const DEFAULT_ALLOWED_ORIGINS = [
     'http://127.0.0.1',
@@ -1876,12 +2925,16 @@ function rebuildBundleIfNeeded(opts = {}) {
       : null;
 
   const tokenIconStyle = normalizeTokenIconStyleValue(userCfg.tokenIconStyle);
+  const quotaBarSmartRefresh = SAFE_MODE
+    ? false
+    : normalizeQuotaSmartRefreshValue(userCfg.quotaBarSmartRefresh ?? userCfg.modules?.quotaBarSmartRefresh);
   activeConfig = {
     enabled,
     channel,
     preset,
     darkPreset,
     installedLocale,
+    quotaBarSmartRefresh,
     tokenIconStyle,
     metricsMode,
     contextLimit,
@@ -1985,11 +3038,14 @@ function rebuildBundleIfNeeded(opts = {}) {
         hostThemeMode,
         installedEditors,
         tokenSidecarInstalled,
-        tokenIconStyle
+        tokenIconStyle,
+        quotaBarSmartRefresh
       })
     )
     .digest('hex')
     .slice(0, 8);
+
+  syncQuotaSmartRefreshGateState();
 
   const channelTag = channel === 'insiders' ? 'insiders' : 'stable';
   cachedPatchVersion = `${BASE_VERSION}-${channelTag}-${hash}`;
@@ -2024,6 +3080,7 @@ function rebuildBundleIfNeeded(opts = {}) {
     darkPreset,
     installedLocale,
     tokenIconStyle,
+    quotaBarSmartRefresh,
     cssText: pageCss,
     customCss,
     themeVars,
@@ -2042,6 +3099,7 @@ function rebuildBundleIfNeeded(opts = {}) {
       darkPreset,
       installedLocale,
       tokenIconStyle,
+      quotaBarSmartRefresh,
       contextLimit,
       contextLimitOverride,
       modules,
@@ -2066,6 +3124,12 @@ function rebuildBundleIfNeeded(opts = {}) {
     }
     if (prevActiveI18nEnabled !== null && (modules.i18n !== false) !== prevActiveI18nEnabled) {
       broadcastUiLangToTargets(modules.i18n === false ? 'en' : 'target', null);
+    }
+    if (prevActiveQuotaBarEnabled !== null && (modules.quotaBar === true) !== prevActiveQuotaBarEnabled) {
+      broadcastQuotaBarEnabledToTargets(modules.quotaBar === true, null);
+    }
+    if (prevActiveQuotaSmartRefresh !== null && quotaBarSmartRefresh !== prevActiveQuotaSmartRefresh) {
+      broadcastQuotaSmartRefreshToTargets(quotaBarSmartRefresh, null);
     }
   }
   return true;
@@ -2138,6 +3202,7 @@ function getIframeInjectScript() {
     darkPreset: cfg.darkPreset || 'onyx',
     installedLocale: cfg.installedLocale || 'zh-CN',
     tokenIconStyle: cfg.tokenIconStyle || 'monochrome',
+    quotaBarSmartRefresh: false,
     cssText: iframeCss,
     customCss,
     themeVars: cfg.themeVars || {},
@@ -2156,6 +3221,7 @@ function getIframeInjectScript() {
       darkPreset: cfg.darkPreset || 'onyx',
       installedLocale: cfg.installedLocale || 'zh-CN',
       tokenIconStyle: cfg.tokenIconStyle || 'monochrome',
+      quotaBarSmartRefresh: false,
       contextLimit: cfg.contextLimit || 256000,
       contextLimitOverride: cfg.contextLimitOverride || 0,
       modules: iframeModules,
@@ -3709,6 +4775,14 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
           ].join('');
     }
 
+    const parentBilledOut = Math.max(totalOut, (totalThink || 0) + (totalResp || 0));
+    const childBilledOut = Math.max(childOut, (childThink || 0) + (childResp || 0));
+    const quotaUsageTotals = {
+      calls: valid.length + childCalls,
+      inTok: totalIn + childIn,
+      cacheTok: totalCache + childCache,
+      billedOut: parentBilledOut + childBilledOut
+    };
     const payload = {
       cascadeId,
       hasData: true,
@@ -3716,6 +4790,7 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
       sig: compositeSig,
       isDraining,
       partialStale,
+      quotaUsageTotals,
       inlineHtml,
       tooltipHtml
     };
@@ -4326,6 +5401,20 @@ async function ensureBrowserWatcher(endpoint, port, browserWsPath = '', isFallba
       clearTimeout(watcherConnectTimer);
       if (browserWatchers.get(watcherKey) === watcherEntry) {
         browserWatchers.delete(watcherKey);
+      }
+      if (
+        !watcherEntry.closing &&
+        isEventDiscoveryEnabled() &&
+        browserWatchers.size === 0 &&
+        attachingTargetIds.size === 0 &&
+        !hasAnyAttachedHostPageTarget()
+      ) {
+        observeQuotaClientSessionLifecycle({
+          reachableChannelCount: 0,
+          attachingCount: 0,
+          liveBrowserWatcherCount: 0,
+          eventDiscoveryEnabled: true
+        });
       }
       if (!watcherEntry.closing && isEventDiscoveryEnabled()) {
         const until = Date.now() + 5000;
@@ -5101,10 +6190,14 @@ function attachTarget(target, endpoint) {
       let queuedMetricsSync = null;
 
       const syncMetricsForSessionInner = async (force = false, skipDomEval = false) => {
-        if (target.type === 'iframe' || !DatabaseSync || !activeConfig.modules.metrics || !activeConfig.enabled) return;
+        const metricsUiOn = Boolean(activeConfig.modules?.metrics);
+        const smartQuotaOn = isQuotaSmartRefreshGateOpen();
+        if (target.type === 'iframe' || !DatabaseSync || !activeConfig.enabled || (!metricsUiOn && !smartQuotaOn)) return;
 
         // 仅在尚未获知前端订阅或强制重同步时向前端发起 Runtime.evaluate，日常靠 __agRequestMetrics 绑定事件实时驱动
-        if (!skipDomEval && (!hasExplicitSubscription || force)) {
+        const targetExplicitlyHidden =
+          !metricsUiOn && targetQuotaVisibility.get(target.id)?.visible === false && watchedCascadeIds.length > 0;
+        if (!skipDomEval && !targetExplicitlyHidden && (!hasExplicitSubscription || force)) {
           const evalRes = await send('Runtime.evaluate', {
             expression: `(function(){
               if (Array.isArray(window.__ag_watched_cascade_ids) && typeof window.__ag_watched_cascade_sig === 'string') {
@@ -5160,10 +6253,14 @@ function attachTarget(target, endpoint) {
             }
           }
         }
-        if (watchedCascadeIds.length === 0) return;
+        if (watchedCascadeIds.length === 0) {
+          setQuotaTargetDrainingState(target.id, false);
+          return;
+        }
 
         const currentEndpoint = attachedTargets.get(target.id)?.endpoint || endpoint;
         const pendingUpdates = [];
+        let anyTargetDraining = false;
 
         for (const cid of watchedCascadeIds) {
           let cState = perCascadeState.get(cid);
@@ -5191,6 +6288,14 @@ function attachTarget(target, endpoint) {
             }
             continue;
           }
+          if (payload.isDraining) {
+            anyTargetDraining = true;
+          }
+          if (payload.hasData && payload.quotaUsageTotals) {
+            recordQuotaReservoirObservation(cid, payload.quotaUsageTotals, {
+              isIncomplete: Boolean(payload.isDraining || payload.partialStale)
+            });
+          }
 
           const renderedSig = `${payload.hasData ? '1' : '0'}:${payload.dbFound ? '1' : '0'}\n${payload.inlineHtml || ''}\n${payload.tooltipHtml || ''}`;
           if (force || renderedSig !== cState.lastRenderedSig) {
@@ -5208,14 +6313,24 @@ function attachTarget(target, endpoint) {
           }
         }
 
+        setQuotaTargetDrainingState(target.id, anyTargetDraining);
+
         if (pendingUpdates.length > 0) {
-          const pushPayloads = pendingUpdates.map((u) => u.payload);
-          const pushRes = await send('Runtime.evaluate', {
-            expression: `if (typeof window.__ag_render_metrics === 'function') { for (const p of ${JSON.stringify(pushPayloads)}) { window.__ag_render_metrics(p); } }`,
-            returnByValue: false
-          });
-          const pushOk = Boolean(pushRes && !pushRes.error && !pushRes.result?.exceptionDetails);
-          if (pushOk) {
+          if (metricsUiOn) {
+            const pushPayloads = pendingUpdates.map((u) => u.payload);
+            const pushRes = await send('Runtime.evaluate', {
+              expression: `if (typeof window.__ag_render_metrics === 'function') { for (const p of ${JSON.stringify(pushPayloads)}) { window.__ag_render_metrics(p); } }`,
+              returnByValue: false
+            });
+            const pushOk = Boolean(pushRes && !pushRes.error && !pushRes.result?.exceptionDetails);
+            if (pushOk) {
+              for (const u of pendingUpdates) {
+                if (u.isTransientFallback || !u.state) continue;
+                u.state.lastRenderedSig = u.renderedSig;
+                u.state.lastPushedHash = u.canCommitHash ? u.sessionKey : '';
+              }
+            }
+          } else {
             for (const u of pendingUpdates) {
               if (u.isTransientFallback || !u.state) continue;
               u.state.lastRenderedSig = u.renderedSig;
@@ -5392,6 +6507,12 @@ function attachTarget(target, endpoint) {
               }
             }
             void ensurePreloadContextMenuHook();
+            if (activeConfig.modules?.quotaBar === true && !targetQuotaVisibility.has(target.id)) {
+              send('Runtime.evaluate', {
+                expression: 'window.__ag_report_quota_visibility_fn && window.__ag_report_quota_visibility_fn()',
+                returnByValue: false
+              }).catch(() => {});
+            }
           }
         } catch {}
       };
@@ -5502,6 +6623,8 @@ function attachTarget(target, endpoint) {
             await send('Runtime.addBinding', { name: '__agSetUiLang' });
             await send('Runtime.addBinding', { name: '__agSetMetricsOfficialBtnEnabled' });
             await send('Runtime.addBinding', { name: '__agSetQuotaBarEnabled' });
+            await send('Runtime.addBinding', { name: '__agSetQuotaSmartRefresh' });
+            await send('Runtime.addBinding', { name: '__agReportQuotaVisibility' });
             await send('Runtime.addBinding', { name: '__agSetTokenIconStyle' });
             await send('Runtime.addBinding', { name: '__agQueryOfficialQuota' });
             await send('Runtime.addBinding', { name: '__agSyncHostThemeMode' });
@@ -5792,8 +6915,42 @@ function attachTarget(target, endpoint) {
             const wantEnabled = normalizeQuotaBarEnabledValue(msg.params.payload);
             const persistedOk = SAFE_MODE ? true : persistQuotaBarEnabledToUserConfig(wantEnabled, true);
             if (persistedOk) {
-              broadcastQuotaBarEnabledToTargets(wantEnabled, target.id);
+              if (wantEnabled && activeConfig.quotaBarSmartRefresh && sqliteLoadState === 'idle') {
+                void ensureSqliteLoaded().then(() => {
+                  broadcastQuotaBarEnabledToTargets(wantEnabled, target.id);
+                });
+              } else {
+                broadcastQuotaBarEnabledToTargets(wantEnabled, target.id);
+              }
             }
+            return;
+          }
+          if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agSetQuotaSmartRefresh') {
+            if (!hostConfirmed || target.type !== 'page' || !activeConfig.enabled) {
+              return;
+            }
+            const wantEnabled = normalizeQuotaSmartRefreshValue(msg.params.payload);
+            const persistedOk = SAFE_MODE ? false : persistQuotaSmartRefreshToUserConfig(wantEnabled, true);
+            if (persistedOk) {
+              if (wantEnabled && sqliteLoadState === 'idle') {
+                void ensureSqliteLoaded().then(() => {
+                  broadcastQuotaSmartRefreshToTargets(wantEnabled, target.id);
+                });
+              } else {
+                broadcastQuotaSmartRefreshToTargets(wantEnabled, target.id);
+              }
+            } else {
+              const actualEnabled = Boolean(activeConfig.quotaBarSmartRefresh);
+              const rollbackExpr = `window.__ag_set_host_quota_smart_refresh && window.__ag_set_host_quota_smart_refresh(${JSON.stringify(actualEnabled)}, false)`;
+              send('Runtime.evaluate', { expression: rollbackExpr, returnByValue: false }).catch(() => {});
+            }
+            return;
+          }
+          if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agReportQuotaVisibility') {
+            if (!hostConfirmed || target.type !== 'page' || !activeConfig.enabled) {
+              return;
+            }
+            handleQuotaVisibilityReport(target.id, msg.params.payload);
             return;
           }
           if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agSetTokenIconStyle') {
@@ -5901,6 +7058,20 @@ function attachTarget(target, endpoint) {
           targetLightPresets.delete(target.id);
         }
         finishAttach(false);
+        pruneStaleQuotaTargetMaps();
+        if (
+          isEventDiscoveryEnabled() &&
+          browserWatchers.size === 0 &&
+          attachingTargetIds.size === 0 &&
+          !hasAnyAttachedHostPageTarget()
+        ) {
+          observeQuotaClientSessionLifecycle({
+            reachableChannelCount: 0,
+            attachingCount: 0,
+            liveBrowserWatcherCount: 0,
+            eventDiscoveryEnabled: true
+          });
+        }
       };
       ws.addEventListener('close', closeHandler);
       ws.addEventListener('error', closeHandler);
@@ -7088,10 +8259,22 @@ async function sync() {
         cachedIframeBundleSig = '';
       }
     }
-    if ((attachedTargets.size === 0 && attachingTargetIds.size === 0) || !activeConfig.modules.metrics) {
+    if (
+      (attachedTargets.size === 0 && attachingTargetIds.size === 0) ||
+      (!activeConfig.modules.metrics && !isQuotaSmartRefreshGateOpen())
+    ) {
       if (metricsCache.size > 0) metricsCache.clear();
       if (incrementalMetricsMap.size > 0) incrementalMetricsMap.clear();
     }
+    observeQuotaClientSessionLifecycle(
+      {
+        reachableChannelCount: reachableChannels.size,
+        attachingCount: attachingTargetIds.size,
+        liveBrowserWatcherCount: browserWatchers.size,
+        eventDiscoveryEnabled: isEventDiscoveryEnabled()
+      },
+      Date.now()
+    );
   } finally {
     isSyncing = false;
   }

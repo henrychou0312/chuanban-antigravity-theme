@@ -368,12 +368,37 @@
     });
   }
 
-  // Slash commands and @ mentions share the same menu markup and can open together (PR #74 hardened).
+  // Slash commands and @ mentions share the same menu markup and can open together (PR #74 hardened, zero-:has() row tagging for Issue #84).
   if (!IS_SWARM_PLUGIN_FRAME) {
     const menuSelector = '[data-mention-menu][role="listbox"]';
     const wrapAttr = 'data-ag-slash-wrap';
+    const wrapRowAttr = 'data-ag-slash-wrap-row';
     let activeComposer = null;
     let menuFrame = 0;
+
+    const syncSlashMenuRows = (menu, isSlashMenu) => {
+      if (!menu || !menu.querySelectorAll) return;
+      if (!isSlashMenu) {
+        menu.querySelectorAll(`[${wrapRowAttr}]`).forEach((row) => row.removeAttribute(wrapRowAttr));
+        return;
+      }
+      const rows = menu.querySelectorAll('[role="option"] > div');
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        let hasDesc = false;
+        let hasTrailing = false;
+        const ch = row.children;
+        for (let c = 0; c < ch.length; c++) {
+          const tid = ch[c].getAttribute && ch[c].getAttribute('data-testid');
+          if (tid === 'menu-option-description') hasDesc = true;
+          else if (tid === 'menu-option-trailing-label') hasTrailing = true;
+        }
+        const shouldWrapRow = hasDesc && !hasTrailing;
+        if (row.hasAttribute(wrapRowAttr) !== shouldWrapRow) {
+          row.toggleAttribute(wrapRowAttr, shouldWrapRow);
+        }
+      }
+    };
 
     const syncSlashMenus = () => {
       menuFrame = 0;
@@ -395,6 +420,7 @@
           if (menu.hasAttribute(wrapAttr) !== isSlashMenu) {
             menu.toggleAttribute(wrapAttr, isSlashMenu);
           }
+          syncSlashMenuRows(menu, isSlashMenu);
         }
       } catch {}
     };
@@ -423,10 +449,15 @@
       if (menuFrame) cancelAnimationFrame(menuFrame);
       menuFrame = 0;
       activeComposer?.querySelectorAll(`[${wrapAttr}]`).forEach((menu) => menu.removeAttribute(wrapAttr));
+      activeComposer?.querySelectorAll(`[${wrapRowAttr}]`).forEach((row) => row.removeAttribute(wrapRowAttr));
       activeComposer = null;
     };
     const watchFocusedComposer = () => {
       const ae = document.activeElement;
+      if (ae && isPdfSubtree(ae)) {
+        stopWatchingComposer();
+        return;
+      }
       if (ae && typeof ae.closest === 'function' && ae.closest(menuSelector)) return;
       const composer = ae && typeof ae.closest === 'function' ? ae.closest('[data-testid="agent-input-box"]') : null;
       if (composer === activeComposer) return;
@@ -443,6 +474,210 @@
       stopWatchingComposer();
     });
     watchFocusedComposer();
+
+    // Zero-:has() & zero-:nth-child(of)/:not(:empty) scoped composer top-tray & closed floating shelf tagging
+    // (`data-ag-closed-shelf-wrap="1"` for Issue #84 + `data-ag-composer-tray="1"|"extra"` for Issue #86).
+    // Scoped strictly to 1–3 composer host subtrees (0 callbacks during PDF scrolling or chat message streaming).
+    const COMPOSER_HOST_SEL =
+      '#antigravity\\.agentSidePanelInputBox, [id="antigravity.agentSidePanelInputBox"], .surface-composer';
+    const CLOSED_SHELF_ATTR = 'data-ag-closed-shelf-wrap';
+    const COMPOSER_TRAY_ATTR = 'data-ag-composer-tray';
+    const observedComposerHosts = typeof WeakSet === 'function' ? new WeakSet() : null;
+    const observedShelfEls = typeof WeakSet === 'function' ? new WeakSet() : null;
+    const observedShelfParents = typeof WeakSet === 'function' ? new WeakSet() : null;
+
+    const isNonEmptyElement = (el) => {
+      if (!el) return false;
+      if (el.firstElementChild) return true;
+      for (let n = el.firstChild; n; n = n.nextSibling) {
+        if (n.nodeType === 3 && n.nodeValue && n.nodeValue.length > 0) return true;
+        if (n.nodeType === 1) return true;
+      }
+      return false;
+    };
+
+    const isQualifyingComposerTrayDiv = (el) => {
+      if (!el || el.nodeType !== 1 || el.tagName !== 'DIV') return false;
+      if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true') return false;
+      if (el.getAttribute(CLOSED_SHELF_ATTR) === '1') return false;
+      const tid = el.getAttribute && el.getAttribute('data-testid');
+      if (tid && tid.indexOf('holiday-') === 0) return false;
+      const cl = el.classList;
+      if (cl) {
+        if (cl.contains('surface-composer-card') || cl.contains('voice-glow-ring')) return false;
+        if (cl.contains('pointer-events-none') && cl.contains('absolute') && cl.contains('inset-0')) return false;
+        if (cl.contains('agy-floating-composer-shelf-wrap') && el.getAttribute('data-open') !== 'true') return false;
+      }
+      return isNonEmptyElement(el);
+    };
+
+    const syncClosedShelfWrapperOnly = (wrapEl, parentIsHost) => {
+      if (!wrapEl || wrapEl.nodeType !== 1) return;
+      const isDirectComposerDiv =
+        wrapEl.tagName === 'DIV' &&
+        (parentIsHost || Boolean(wrapEl.parentElement && wrapEl.parentElement.matches && wrapEl.parentElement.matches(COMPOSER_HOST_SEL)));
+      if (!isDirectComposerDiv) {
+        if (wrapEl.hasAttribute(CLOSED_SHELF_ATTR)) wrapEl.removeAttribute(CLOSED_SHELF_ATTR);
+        return;
+      }
+      let hasClosedShelf = false;
+      const ch = wrapEl.children;
+      for (let i = 0; i < ch.length; i++) {
+        const c = ch[i];
+        if (c.classList && c.classList.contains('agy-floating-composer-shelf-wrap') && c.getAttribute('data-open') !== 'true') {
+          hasClosedShelf = true;
+          break;
+        }
+      }
+      if (hasClosedShelf) {
+        if (wrapEl.getAttribute(CLOSED_SHELF_ATTR) !== '1') wrapEl.setAttribute(CLOSED_SHELF_ATTR, '1');
+      } else if (wrapEl.hasAttribute(CLOSED_SHELF_ATTR)) {
+        wrapEl.removeAttribute(CLOSED_SHELF_ATTR);
+      }
+    };
+
+    const syncComposerHostTrays = (hostEl) => {
+      if (!hostEl || hostEl.nodeType !== 1 || !(hostEl.matches && hostEl.matches(COMPOSER_HOST_SEL))) return;
+      const ch = hostEl.children;
+      let foundFirst = false;
+      for (let i = 0; i < ch.length; i++) {
+        const d = ch[i];
+        if (!d || d.nodeType !== 1 || d.tagName !== 'DIV') continue;
+        syncClosedShelfWrapperOnly(d, true);
+        if (isQualifyingComposerTrayDiv(d)) {
+          const want = foundFirst ? 'extra' : '1';
+          foundFirst = true;
+          if (d.getAttribute(COMPOSER_TRAY_ATTR) !== want) d.setAttribute(COMPOSER_TRAY_ATTR, want);
+        } else if (d.hasAttribute(COMPOSER_TRAY_ATTR)) {
+          d.removeAttribute(COMPOSER_TRAY_ATTR);
+        }
+      }
+    };
+
+    const syncClosedShelfWrapper = (wrapEl) => {
+      if (!wrapEl || wrapEl.nodeType !== 1) return;
+      const parent = wrapEl.parentElement;
+      if (parent && parent.matches && parent.matches(COMPOSER_HOST_SEL)) {
+        syncComposerHostTrays(parent);
+      } else {
+        syncClosedShelfWrapperOnly(wrapEl, false);
+      }
+    };
+
+    const shelfStateObs =
+      typeof MutationObserver === 'function'
+        ? new MutationObserver((mutations) => {
+            const dirtyHosts = new Set();
+            for (let i = 0; i < mutations.length; i++) {
+              const m = mutations[i];
+              const t = m.target;
+              if (!t || (t.nodeType !== 1 && t.nodeType !== 3)) continue;
+              const el = t.nodeType === 3 ? t.parentElement : t;
+              if (!el) continue;
+              if (m.attributeName === CLOSED_SHELF_ATTR || m.attributeName === COMPOSER_TRAY_ATTR) continue;
+              if (el.matches && el.matches(COMPOSER_HOST_SEL)) {
+                dirtyHosts.add(el);
+                continue;
+              }
+              const host = el.closest ? el.closest(COMPOSER_HOST_SEL) : el.parentElement;
+              if (host && host.matches && host.matches(COMPOSER_HOST_SEL)) {
+                dirtyHosts.add(host);
+              } else if (m.type === 'attributes' && el.parentElement) {
+                syncClosedShelfWrapper(el.parentElement);
+              } else if (m.type === 'childList') {
+                syncClosedShelfWrapper(el);
+              }
+            }
+            for (const h of dirtyHosts) {
+              syncComposerHostTrays(h);
+            }
+          })
+        : null;
+
+    const bindComposerHost = (hostEl) => {
+      if (!hostEl || hostEl.nodeType !== 1) return;
+      syncComposerHostTrays(hostEl);
+      if (shelfStateObs && observedComposerHosts && !observedComposerHosts.has(hostEl)) {
+        observedComposerHosts.add(hostEl);
+        try {
+          shelfStateObs.observe(hostEl, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+            attributes: true,
+            attributeFilter: ['class', 'hidden', 'aria-hidden', 'data-open', 'data-testid']
+          });
+        } catch (e) {}
+      }
+    };
+
+    const bindFloatingShelf = (shelfEl) => {
+      if (!shelfEl || shelfEl.nodeType !== 1) return;
+      const wrapEl = shelfEl.parentElement;
+      if (!wrapEl || wrapEl.nodeType !== 1) return;
+      const hostEl = wrapEl.parentElement;
+      if (hostEl && hostEl.matches && hostEl.matches(COMPOSER_HOST_SEL)) {
+        bindComposerHost(hostEl);
+      } else {
+        syncClosedShelfWrapper(wrapEl);
+      }
+      if (shelfStateObs) {
+        if (observedShelfEls && !observedShelfEls.has(shelfEl)) {
+          observedShelfEls.add(shelfEl);
+          try {
+            shelfStateObs.observe(shelfEl, { attributes: true, attributeFilter: ['data-open'] });
+          } catch (e) {}
+        }
+        if (observedShelfParents && !observedShelfParents.has(wrapEl)) {
+          observedShelfParents.add(wrapEl);
+          try {
+            shelfStateObs.observe(wrapEl, { childList: true });
+          } catch (e) {}
+        }
+      }
+    };
+
+    const syncAllClosedShelfWrappers = (rootScope) => {
+      try {
+        const scope = rootScope && rootScope.querySelectorAll ? rootScope : document;
+        const hosts = scope.querySelectorAll(COMPOSER_HOST_SEL);
+        for (let i = 0; i < hosts.length; i++) {
+          bindComposerHost(hosts[i]);
+        }
+        const shelves = scope.querySelectorAll('.agy-floating-composer-shelf-wrap');
+        for (let i = 0; i < shelves.length; i++) {
+          bindFloatingShelf(shelves[i]);
+        }
+      } catch (e) {}
+    };
+
+    const onShelfProbeAnim = (ev) => {
+      if (!ev || !ev.target || ev.target.nodeType !== 1) return;
+      if (ev.animationName === 'ag-composer-shelf-probe') {
+        bindFloatingShelf(ev.target);
+      } else if (ev.animationName === 'ag-composer-host-probe') {
+        bindComposerHost(ev.target);
+      }
+    };
+
+    document.addEventListener('animationstart', onShelfProbeAnim, true);
+    window.__ag_sync_composer_shelves_fn = syncAllClosedShelfWrappers;
+    syncAllClosedShelfWrappers();
+    window.__ag_cleanup_fns.push(() => {
+      try {
+        document.removeEventListener('animationstart', onShelfProbeAnim, true);
+      } catch (e) {}
+      if (shelfStateObs) {
+        try {
+          shelfStateObs.disconnect();
+        } catch (e) {}
+      }
+      try {
+        document.querySelectorAll(`[${CLOSED_SHELF_ATTR}]`).forEach((el) => el.removeAttribute(CLOSED_SHELF_ATTR));
+        document.querySelectorAll(`[${COMPOSER_TRAY_ATTR}]`).forEach((el) => el.removeAttribute(COMPOSER_TRAY_ATTR));
+      } catch (e) {}
+      window.__ag_sync_composer_shelves_fn = null;
+    });
   }
 
   (() => {
