@@ -257,8 +257,10 @@ function buildManifest(baseDir = __dirname) {
   return manifest;
 }
 
-function verifyCoreIntegrity(baseDir = __dirname) {
-  const coreDir = path.join(baseDir, 'core');
+function verifyCoreDirIntegrity(coreDir) {
+  if (!coreDir || !fs.existsSync(coreDir)) {
+    return { ok: false, reason: 'missing core directory', modified: [] };
+  }
   const manifestPath = path.join(coreDir, 'manifest.json');
   if (!fs.existsSync(manifestPath)) {
     return { ok: false, reason: 'missing manifest.json', modified: [] };
@@ -301,6 +303,10 @@ function verifyCoreIntegrity(baseDir = __dirname) {
     }
   }
   return { ok: modified.length === 0, manifest, modified };
+}
+
+function verifyCoreIntegrity(baseDir = __dirname) {
+  return verifyCoreDirIntegrity(path.join(baseDir, 'core'));
 }
 
 // ============================================================================
@@ -587,7 +593,7 @@ function inspectJsoncRootObject(raw) {
   return { openBraceIdx, closeBraceIdx, hasTopProps, hasRemoteDebuggingPort };
 }
 
-function ensureArgvRemoteDebugging(channel = 'auto') {
+function ensureArgvRemoteDebugging(channel = 'auto', targetDir = null) {
   const home = os.homedir();
   const dirs =
     channel === 'insiders'
@@ -631,12 +637,48 @@ function ensureArgvRemoteDebugging(channel = 'auto') {
       results.push({ path: argvPath, action: 'skipped', error: e.message });
     }
   }
+  if (targetDir) {
+    recordArgvRemoteDebuggingChanges(targetDir, results);
+  }
   return results;
+}
+
+function matchAllowedOriginPrefix(urlStr, allowedEntry) {
+  if (!urlStr || typeof urlStr !== 'string' || !allowedEntry || typeof allowedEntry !== 'string') return false;
+  const entry = allowedEntry.trim();
+  if (!entry) return false;
+  if (/^https?:\/\//i.test(entry)) {
+    let targetUrl;
+    let allowedUrl;
+    try {
+      targetUrl = new URL(urlStr);
+      allowedUrl = new URL(entry);
+    } catch {
+      return false;
+    }
+    if (targetUrl.protocol !== allowedUrl.protocol) return false;
+    if (targetUrl.username || targetUrl.password) return false;
+    if (targetUrl.hostname.toLowerCase() !== allowedUrl.hostname.toLowerCase()) return false;
+    if (allowedUrl.port && targetUrl.port !== allowedUrl.port) return false;
+    if (allowedUrl.pathname && allowedUrl.pathname !== '/') {
+      const basePath = allowedUrl.pathname.endsWith('/') ? allowedUrl.pathname : `${allowedUrl.pathname}/`;
+      if (targetUrl.pathname !== allowedUrl.pathname && !targetUrl.pathname.startsWith(basePath)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (!urlStr.startsWith(entry)) return false;
+  const rest = urlStr.slice(entry.length);
+  const slashIdx = rest.indexOf('/');
+  const authorityPart = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+  if (/[@\\?#]/.test(authorityPart)) return false;
+  return true;
 }
 
 function isAllowedOrigin(urlStr) {
   if (!urlStr || typeof urlStr !== 'string') return false;
-  return ALLOWED_ORIGINS.some((prefix) => urlStr.startsWith(prefix));
+  return ALLOWED_ORIGINS.some((prefix) => matchAllowedOriginPrefix(urlStr, prefix));
 }
 
 function fetchTargetsFromPort(port) {
@@ -1140,6 +1182,23 @@ function ensureDarwinLaunchAgentRunning({
   return { ...finalState, rebootstrapped: true };
 }
 
+function isDarwinLaunchAgentExplicitlyDisabled(label) {
+  if (process.platform !== 'darwin' || !label) return false;
+  try {
+    const uid = typeof process.getuid === 'function' ? process.getuid() : '';
+    const r = spawnSync('launchctl', ['print-disabled', `gui/${uid}`], {
+      encoding: 'utf8',
+      timeout: 3000
+    });
+    if (r.status !== 0) return false;
+    const out = String(r.stdout || '');
+    const esc = String(label).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`"${esc}"\\s*=>\\s*(?:true|disabled)\\b`, 'i').test(out);
+  } catch {
+    return false;
+  }
+}
+
 function inspectDarwinLaunchAgent(targetDir) {
   const target = resolveDarwinLaunchAgentTarget();
   if (!target.exists) {
@@ -1353,15 +1412,19 @@ function buildDoctorI18nSection(targetDir, integrity, live, isCustomSandboxTarge
     const cfgPath = path.join(targetDir, 'user', 'config.json');
     if (fs.existsSync(cfgPath)) {
       const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, ''));
-      if (cfg && typeof cfg === 'object') {
+      if (cfg && typeof cfg === 'object' && !Array.isArray(cfg)) {
         if (cfg.enabled === false) patchEnabled = false;
         if (cfg.modules && cfg.modules.i18n === false) i18nModuleEnabled = false;
         if (typeof cfg.installedLocale === 'string' && cfg.installedLocale.trim()) {
           installedLocale = cfg.installedLocale.trim();
         }
+      } else {
+        patchEnabled = false;
       }
     }
-  } catch {}
+  } catch {
+    patchEnabled = false;
+  }
 
   const isEnglishEdition = installedDictCount === 0 || installedLocale === 'none';
   const enabledInConfig = Boolean(patchEnabled && i18nModuleEnabled && !isEnglishEdition);
@@ -1492,9 +1555,14 @@ function tightenPermissions(rootDir) {
       return;
     }
     if (st.isSymbolicLink()) return;
+    const curMode = st.mode & 0o777;
     if (st.isDirectory()) {
       try {
-        fs.chmodSync(p, 0o700);
+        if ((curMode & 0o200) !== 0) {
+          if (curMode !== 0o700) fs.chmodSync(p, 0o700);
+        } else if ((curMode & 0o077) !== 0) {
+          fs.chmodSync(p, curMode & 0o700);
+        }
       } catch {}
       let children = [];
       try {
@@ -1504,9 +1572,13 @@ function tightenPermissions(rootDir) {
         walk(path.join(p, child));
       }
     } else if (st.isFile()) {
-      const mode = executableNames.has(path.basename(p)) ? 0o700 : 0o600;
+      const targetMode = executableNames.has(path.basename(p)) ? 0o700 : 0o600;
       try {
-        fs.chmodSync(p, mode);
+        if ((curMode & 0o200) !== 0) {
+          if (curMode !== targetMode) fs.chmodSync(p, targetMode);
+        } else if ((curMode & 0o077) !== 0) {
+          fs.chmodSync(p, curMode & 0o700);
+        }
       } catch {}
     }
   };
@@ -1758,26 +1830,11 @@ function ensureHostContextUsageIndicatorDefault({ deployToHostConfig = true, ena
     }
     const markerFile = hostConfigMarkerPath(targetDir);
     if (markerFile) {
-      try {
-        fs.mkdirSync(path.dirname(markerFile), { recursive: true, mode: 0o700 });
-        try {
-          fs.chmodSync(path.dirname(markerFile), 0o700);
-        } catch {}
-        writePrivateFileSync(
-          markerFile,
-          JSON.stringify(
-            {
-              contextUsageIndicatorEnabledByPatch: true,
-              hostConfigPath: hostCfgPath,
-              appliedAt: new Date().toISOString()
-            },
-            null,
-            2
-          ) + '\n',
-          'utf8',
-          0o600
-        );
-      } catch {}
+      updateHostConfigMarker(targetDir, {
+        contextUsageIndicatorEnabledByPatch: true,
+        hostConfigPath: hostCfgPath,
+        appliedAt: new Date().toISOString()
+      });
     }
     return { action: 'enabled-default', path: hostCfgPath };
   } catch (err) {
@@ -1786,6 +1843,359 @@ function ensureHostContextUsageIndicatorDefault({ deployToHostConfig = true, ena
     } catch {}
     return { action: 'error-write', path: hostCfgPath, error: String(err?.message || err) };
   }
+}
+
+function readHostConfigMarker(targetDir) {
+  const markerFile = hostConfigMarkerPath(targetDir);
+  if (!markerFile || !fs.existsSync(markerFile)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(markerFile, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function updateHostConfigMarker(targetDir, patchObj) {
+  const markerFile = hostConfigMarkerPath(targetDir);
+  if (!markerFile || !patchObj || typeof patchObj !== 'object') return false;
+  try {
+    const prev = readHostConfigMarker(targetDir) || {};
+    const merged = Object.assign({}, prev, patchObj);
+    fs.mkdirSync(path.dirname(markerFile), { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(path.dirname(markerFile), 0o700);
+    } catch {}
+    writePrivateFileSync(markerFile, JSON.stringify(merged, null, 2) + '\n', 'utf8', 0o600);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function recordArgvRemoteDebuggingChanges(targetDir, entries) {
+  if (!targetDir || !Array.isArray(entries)) return;
+  const owned = entries.filter((e) => e && (e.action === 'created' || e.action === 'patched') && e.path);
+  if (owned.length === 0) return;
+  const prev = readHostConfigMarker(targetDir) || {};
+  const existing = Array.isArray(prev.argvRemoteDebuggingEntries) ? prev.argvRemoteDebuggingEntries : [];
+  const byPath = new Map();
+  for (const item of existing) {
+    if (item && typeof item.path === 'string' && item.path) {
+      byPath.set(item.path, item);
+    }
+  }
+  for (const item of owned) {
+    const prior = byPath.get(item.path);
+    byPath.set(item.path, {
+      path: item.path,
+      action: prior?.action === 'created' ? 'created' : item.action,
+      port: item.port
+    });
+  }
+  updateHostConfigMarker(targetDir, {
+    argvRemoteDebuggingEntries: Array.from(byPath.values())
+  });
+}
+
+function isReadOnlyFsError(err) {
+  const code = err && err.code;
+  return code === 'EACCES' || code === 'EPERM' || code === 'EROFS';
+}
+
+function installStatePath(targetDir) {
+  if (!targetDir) return null;
+  return path.join(targetDir, '.cache', 'install-state.json');
+}
+
+function readInstallState(targetDir) {
+  const stateFile = installStatePath(targetDir);
+  if (!stateFile || !fs.existsSync(stateFile)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeInstallState(targetDir, stateObj) {
+  const stateFile = installStatePath(targetDir);
+  if (!stateFile || !stateObj || typeof stateObj !== 'object') return false;
+  try {
+    fs.mkdirSync(path.dirname(stateFile), { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(path.dirname(stateFile), 0o700);
+    } catch {}
+    writePrivateFileSync(stateFile, JSON.stringify(stateObj, null, 2) + '\n', 'utf8', 0o600);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function stripJsoncComments(text) {
+  const s = String(text || '');
+  let out = '';
+  let i = 0;
+  const n = s.length;
+  while (i < n) {
+    const ch = s[i];
+    if (ch === '"') {
+      out += ch;
+      i++;
+      while (i < n) {
+        out += s[i];
+        if (s[i] === '\\' && i + 1 < n) {
+          out += s[i + 1];
+          i += 2;
+          continue;
+        }
+        if (s[i] === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === '/' && s[i + 1] === '/') {
+      i += 2;
+      while (i < n && s[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && s[i + 1] === '*') {
+      i += 2;
+      while (i + 1 < n && !(s[i] === '*' && s[i + 1] === '/')) i++;
+      i = i + 1 < n ? i + 2 : n;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function stripRemoteDebuggingPortFromJsonc(raw, expectedPort) {
+  const len = raw.length;
+  let i = 0;
+  let depth = 0;
+  let openBraceIdx = -1;
+  let closeBraceIdx = -1;
+  const topProps = [];
+
+  const skipWsAndComments = (pos) => {
+    let k = pos;
+    while (k < len) {
+      if (/\s/.test(raw[k])) {
+        k++;
+      } else if (raw[k] === '/' && raw[k + 1] === '/') {
+        k += 2;
+        while (k < len && raw[k] !== '\n') k++;
+      } else if (raw[k] === '/' && raw[k + 1] === '*') {
+        k += 2;
+        while (k + 1 < len && !(raw[k] === '*' && raw[k + 1] === '/')) k++;
+        k = k + 1 < len ? k + 2 : len;
+      } else {
+        break;
+      }
+    }
+    return k;
+  };
+
+  while (i < len) {
+    const ch = raw[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (ch === '/' && raw[i + 1] === '/') {
+      i += 2;
+      while (i < len && raw[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && raw[i + 1] === '*') {
+      i += 2;
+      while (i + 1 < len && !(raw[i] === '*' && raw[i + 1] === '/')) i++;
+      i = i + 1 < len ? i + 2 : len;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0 && openBraceIdx === -1) openBraceIdx = i;
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      depth--;
+      if (depth === 0 && openBraceIdx !== -1 && closeBraceIdx === -1) {
+        closeBraceIdx = i;
+        break;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '[' || ch === ']') {
+      depth += ch === '[' ? 1 : -1;
+      i++;
+      continue;
+    }
+    if (ch === '"' && depth === 1 && openBraceIdx !== -1) {
+      const keyStart = i;
+      i++;
+      let keyVal = '';
+      while (i < len) {
+        if (raw[i] === '\\' && i + 1 < len) {
+          keyVal += raw[i + 1];
+          i += 2;
+          continue;
+        }
+        if (raw[i] === '"') {
+          i++;
+          break;
+        }
+        keyVal += raw[i++];
+      }
+      const afterKey = skipWsAndComments(i);
+      if (raw[afterKey] === ':') {
+        const valStart = skipWsAndComments(afterKey + 1);
+        let v = valStart;
+        let lastTokenEnd = valStart;
+        let vDepth = 0;
+        while (v < len) {
+          const vc = raw[v];
+          if (/\s/.test(vc)) {
+            v++;
+            continue;
+          }
+          if (vc === '"') {
+            v++;
+            while (v < len) {
+              if (raw[v] === '\\' && v + 1 < len) {
+                v += 2;
+                continue;
+              }
+              if (raw[v] === '"') {
+                v++;
+                break;
+              }
+              v++;
+            }
+            lastTokenEnd = v;
+            continue;
+          }
+          if (vc === '/' && raw[v + 1] === '/') {
+            v += 2;
+            while (v < len && raw[v] !== '\n') v++;
+            continue;
+          }
+          if (vc === '/' && raw[v + 1] === '*') {
+            v += 2;
+            while (v + 1 < len && !(raw[v] === '*' && raw[v + 1] === '/')) v++;
+            v = v + 1 < len ? v + 2 : len;
+            continue;
+          }
+          if (vc === '{' || vc === '[') {
+            vDepth++;
+            v++;
+            lastTokenEnd = v;
+            continue;
+          }
+          if (vc === '}' || vc === ']') {
+            if (vDepth === 0) break;
+            vDepth--;
+            v++;
+            lastTokenEnd = v;
+            continue;
+          }
+          if (vc === ',' && vDepth === 0) break;
+          v++;
+          lastTokenEnd = v;
+        }
+        const valEnd = lastTokenEnd;
+        const afterVal = skipWsAndComments(v);
+        const commaIdx = raw[afterVal] === ',' ? afterVal : -1;
+        topProps.push({
+          key: keyVal,
+          keyStart,
+          valText: raw.slice(valStart, valEnd).trim(),
+          valEnd,
+          commaIdx
+        });
+        i = commaIdx !== -1 ? commaIdx + 1 : v;
+        continue;
+      }
+      continue;
+    }
+    i++;
+  }
+
+  const targetIdx = topProps.findIndex((p) => p.key === 'remote-debugging-port');
+  if (targetIdx === -1) return { changed: false, remainingProps: topProps.length, text: raw };
+  const prop = topProps[targetIdx];
+  const cleanValText = stripJsoncComments(prop.valText).trim();
+  const parsedPort = /^-?\d+$/.test(cleanValText) ? Number(cleanValText) : NaN;
+  if (expectedPort !== undefined && expectedPort !== null && (!Number.isFinite(parsedPort) || parsedPort !== Number(expectedPort))) {
+    return { changed: false, remainingProps: topProps.length, text: raw, reason: 'user-modified-port' };
+  }
+
+  let cutStart = prop.keyStart;
+  while (cutStart > 0 && (raw[cutStart - 1] === ' ' || raw[cutStart - 1] === '\t')) cutStart--;
+  let cutEnd = prop.commaIdx !== -1 ? prop.commaIdx + 1 : prop.valEnd;
+  let scanEnd = cutEnd;
+  while (scanEnd < len && (raw[scanEnd] === ' ' || raw[scanEnd] === '\t')) scanEnd++;
+  if (raw[scanEnd] === '\r' && raw[scanEnd + 1] === '\n') cutEnd = scanEnd + 2;
+  else if (raw[scanEnd] === '\n') cutEnd = scanEnd + 1;
+
+  let nextText = raw.slice(0, cutStart) + raw.slice(cutEnd);
+  // If we removed the last property and the previous property still had a trailing comma, remove that trailing comma
+  if (targetIdx === topProps.length - 1 && targetIdx > 0) {
+    const prevProp = topProps[targetIdx - 1];
+    if (prevProp.commaIdx !== -1 && prevProp.commaIdx < cutStart) {
+      nextText = nextText.slice(0, prevProp.commaIdx) + nextText.slice(prevProp.commaIdx + 1);
+    }
+  }
+  return { changed: true, remainingProps: topProps.length - 1, text: nextText };
+}
+
+function rollbackArgvRemoteDebugging(targetDir) {
+  const marker = readHostConfigMarker(targetDir);
+  const entries = Array.isArray(marker?.argvRemoteDebuggingEntries) ? marker.argvRemoteDebuggingEntries : [];
+  if (entries.length === 0) return { action: 'skipped-no-marker', results: [] };
+  const results = [];
+  for (const entry of entries) {
+    const argvPath = entry?.path;
+    if (!argvPath || !fs.existsSync(argvPath)) {
+      results.push({ path: argvPath || '', action: 'skipped-missing' });
+      continue;
+    }
+    try {
+      const origMode = fs.statSync(argvPath).mode & 0o777;
+      const raw = fs.readFileSync(argvPath, 'utf8');
+      const stripped = stripRemoteDebuggingPortFromJsonc(raw, entry.port);
+      if (!stripped.changed) {
+        results.push({ path: argvPath, action: stripped.reason ? `skipped-${stripped.reason}` : 'skipped-absent' });
+        continue;
+      }
+      if (entry.action === 'created' && stripped.remainingProps === 0) {
+        fs.unlinkSync(argvPath);
+        results.push({ path: argvPath, action: 'removed-created-file' });
+        continue;
+      }
+      const tmpPath = `${argvPath}.tmp-ag-rb-${process.pid}-${Date.now()}`;
+      fs.writeFileSync(tmpPath, stripped.text, { encoding: 'utf8', mode: origMode || 0o600 });
+      fs.renameSync(tmpPath, argvPath);
+      if (origMode) {
+        try {
+          fs.chmodSync(argvPath, origMode);
+        } catch {}
+      }
+      results.push({ path: argvPath, action: 'removed-property' });
+    } catch (err) {
+      results.push({ path: argvPath, action: 'error', error: String(err?.message || err) });
+    }
+  }
+  return { action: 'processed', results };
 }
 
 function rollbackHostContextUsageIndicatorDefault(targetDir, { configPath = null } = {}) {
@@ -2177,7 +2587,7 @@ function hasInstalledLaunchAgent() {
   );
 }
 
-function registerSystemService(wrapperDaemon, targetDir) {
+function registerSystemService(wrapperDaemon, targetDir, { reenableIfDisabled = false } = {}) {
   const serviceNodeExec = resolveStableNodeExecPath();
   const target = resolveDarwinLaunchAgentTarget();
   fs.mkdirSync(target.launchAgentsDir, { recursive: true });
@@ -2231,13 +2641,19 @@ function registerSystemService(wrapperDaemon, targetDir) {
     } catch {}
   }
 
+  if (reenableIfDisabled && process.platform === 'darwin') {
+    try {
+      spawnSync('launchctl', ['enable', target.domainTarget], { stdio: 'ignore', timeout: 5000 });
+    } catch {}
+  }
+
   let finalState = { running: false, pid: null, spawnFailed: false, lastExitCode: null, needsLwcrUpdate: false, rebootstrapped: false };
   try {
     finalState = ensureDarwinLaunchAgentRunning({
       uid: target.uid,
       label,
       plistPath: activePlist,
-      forceRebootstrap: plistChanged
+      forceRebootstrap: plistChanged || reenableIfDisabled
     });
   } catch {}
   const runningNow = Boolean(finalState.running);
@@ -2263,6 +2679,7 @@ async function runInstall() {
   const darkPreset = getArg('--dark-preset', null);
   const syncUser = hasFlag('--sync-user');
   const noService = hasFlag('--no-service');
+  const explicitEnableService = hasFlag('--register-service') || hasFlag('--with-service');
   const defaultTarget = resolveGlobalInstallDir();
   const targetDir = path.resolve(getArg('--target-dir', defaultTarget));
   const isCustomSandboxTarget =
@@ -2295,7 +2712,16 @@ async function runInstall() {
     process.exit(1);
   }
 
-  buildManifest(__dirname);
+  // Fail-closed: 安装阶段必须核验源码目录既有 core/manifest.json 的 SHA-256，严禁原地重算掩盖篡改/损坏
+  const srcIntegrity = verifyCoreIntegrity(__dirname);
+  if (!srcIntegrity.ok) {
+    console.error(
+      `[SECURITY] Source core/manifest.json SHA-256 integrity check failed; refusing to install. ` +
+        `Reason: ${srcIntegrity.reason || JSON.stringify(srcIntegrity.modified || [])}. ` +
+        `If you intentionally modified core files during development, rebuild first with: node scripts/build.mjs && node install.mjs build-manifest`
+    );
+    process.exit(1);
+  }
 
   const srcCore = path.join(__dirname, 'core');
   const srcUser = path.join(__dirname, 'user');
@@ -2304,16 +2730,30 @@ async function runInstall() {
   const backupsDir = path.join(targetDir, 'backups');
   const targetUser = path.join(targetDir, 'user');
 
+  // 在复制文件或部署宿主插件前采集“是否在役安装”信号：
+  // 仅凭 targetDir/core 存在会误伤「直接 clone 到默认安装目录的首次安装」与「uninstall 后的重装」，
+  // 因此以 .cache/install-state.json（uninstall 自动清理）与宿主既有已部署痕迹共同判定在役态。
+  const priorInstallState = !isCustomSandboxTarget ? readInstallState(targetDir) : null;
+  const priorHostMarkerExists = !isCustomSandboxTarget && Boolean(readHostConfigMarker(targetDir));
+  const priorHostThemePluginPresent =
+    !isCustomSandboxTarget &&
+    fs.existsSync(path.join(resolveHostPluginsDir(), 'chuanban-antigravity-themes', 'plugin.json'));
+  const isActiveInstall = Boolean(
+    priorInstallState?.active === true || priorHostMarkerExists || priorHostThemePluginPresent
+  );
+
+  const warnings = [];
   let backupCreated = null;
   let userBackupCreated = null;
   if (!isSameTargetPath(__dirname, targetDir)) {
     fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
 
-    // 仅当已安装的 core/ 与当前待安装 core/ 的 manifest SHA-256 不同时才备份，防止重复 install 冲掉上一版快照
+    // 仅当已安装的 core/ 完整且与待安装 core/ 的 manifest SHA-256 不同时才备份，防止重复 install 或残缺 core 冲掉有效上一版快照
     const srcManifestPath = path.join(srcCore, 'manifest.json');
     const targetManifestPath = path.join(targetCore, 'manifest.json');
+    const existingCoreValid = fs.existsSync(targetCore) && verifyCoreDirIntegrity(targetCore).ok;
     const shouldBackup =
-      fs.existsSync(targetCore) &&
+      existingCoreValid &&
       (!fs.existsSync(targetManifestPath) || sha256File(srcManifestPath) !== sha256File(targetManifestPath));
 
     if (shouldBackup) {
@@ -2324,13 +2764,21 @@ async function runInstall() {
       fs.rmSync(targetPrev, { recursive: true, force: true });
       copyDirRecursive(targetCore, targetPrev);
       backupCreated = stampedBackupDir;
-    } else if (fs.existsSync(targetCore) && !fs.existsSync(targetPrev)) {
+    } else if (existingCoreValid && !fs.existsSync(targetPrev)) {
       copyDirRecursive(targetCore, targetPrev);
       backupCreated = targetPrev;
     }
 
     fs.rmSync(targetCore, { recursive: true, force: true });
     copyDirRecursive(srcCore, targetCore);
+    const installedIntegrity = verifyCoreIntegrity(targetDir);
+    if (!installedIntegrity.ok) {
+      console.error(
+        `[SECURITY] Installed core/manifest.json SHA-256 verification failed after copy: ` +
+          `${installedIntegrity.reason || JSON.stringify(installedIntegrity.modified || [])}`
+      );
+      process.exit(1);
+    }
 
     // user/ 层默认永不覆盖已有文件；仅在显式传入 --sync-user 时先备份旧 user/ 再按标准 3 模板白名单同步
     const USER_TEMPLATE_FILES = ['config.json', 'custom.css', 'i18n.override.json'];
@@ -2341,12 +2789,24 @@ async function runInstall() {
       copyDirRecursive(targetUser, stampedUserBackupDir);
       userBackupCreated = stampedUserBackupDir;
     }
-    fs.mkdirSync(targetUser, { recursive: true, mode: 0o700 });
+    if (!fs.existsSync(targetUser)) {
+      fs.mkdirSync(targetUser, { recursive: true, mode: 0o700 });
+    }
     for (const item of USER_TEMPLATE_FILES) {
       const s = path.join(srcUser, item);
       const d = path.join(targetUser, item);
       if (fs.existsSync(s) && (!fs.existsSync(d) || syncUser)) {
-        fs.copyFileSync(s, d);
+        try {
+          fs.copyFileSync(s, d);
+        } catch (err) {
+          if (isReadOnlyFsError(err)) {
+            const msg = `user/ directory or ${item} is read-only; skipped copying template ${item} and continued install.`;
+            console.warn(`[Install] Warning: ${msg}`);
+            warnings.push(msg);
+          } else {
+            throw err;
+          }
+        }
       }
     }
 
@@ -2359,14 +2819,20 @@ async function runInstall() {
 
   // 安全迁移清理内置配额卡之前在 user/custom.css 中遗留的本补丁试验块（仅匹配精确标记，先备份再剥离，100% 保留用户自写样式）
   const legacyQuotaUserCleanup = migrateLegacyChuanbanQuotaUserBlocks(targetUser, backupsDir);
+  if (legacyQuotaUserCleanup?.warning) {
+    console.warn(`[Install] Warning: ${legacyQuotaUserCleanup.warning}`);
+    warnings.push(legacyQuotaUserCleanup.warning);
+  }
 
   // 更新 user/config.json（仅在显式传入 CLI 参数或首次初始化时更新对应字段，保留用户自定义）
   const userConfigPath = path.join(targetUser, 'config.json');
   let currentCfg = {};
+  let origUserCfgRaw = null;
   let canWriteUserCfg = true;
   if (fs.existsSync(userConfigPath)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(userConfigPath, 'utf8').replace(/^\uFEFF/, ''));
+      origUserCfgRaw = fs.readFileSync(userConfigPath, 'utf8');
+      const parsed = JSON.parse(origUserCfgRaw.replace(/^\uFEFF/, ''));
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         currentCfg = parsed;
       } else {
@@ -2374,78 +2840,138 @@ async function runInstall() {
       }
     } catch {
       canWriteUserCfg = false;
-      console.warn('[Install] Warning: existing user/config.json is invalid JSON; leaving it untouched to prevent data loss.');
+      console.warn('[Install] Warning: existing user/config.json is invalid JSON; leaving it untouched and disabling auto-relaunch/host-config mutation.');
     }
   }
-  if (typeof currentCfg.enabled !== 'boolean') currentCfg.enabled = true;
-  if (cliChannel) {
-    currentCfg.channel = cliChannel;
-  } else if (!currentCfg.channel) {
-    currentCfg.channel = 'auto';
-  }
-  if (preset) {
-    currentCfg.preset = preset === 'high-contrast' ? 'morandi' : preset;
-  } else if (!currentCfg.preset || currentCfg.preset === 'high-contrast') {
-    currentCfg.preset = 'morandi';
-  }
-  if (darkPreset) {
-    currentCfg.darkPreset = darkPreset;
-  } else if (!currentCfg.darkPreset) {
-    currentCfg.darkPreset = 'onyx';
-  }
-  if (currentCfg.tokenIconStyle !== 'monochrome' && currentCfg.tokenIconStyle !== 'original') {
-    currentCfg.tokenIconStyle = 'monochrome';
-  }
-  currentCfg.installedLocale = 'zh-CN';
-  if ('fontMode' in currentCfg) {
-    delete currentCfg.fontMode;
-  }
-  if (!currentCfg.modules || typeof currentCfg.modules !== 'object' || Array.isArray(currentCfg.modules)) {
-    currentCfg.modules = {};
-  }
-  for (const modKey of [
-    'i18n',
-    'metrics',
-    'metricsOfficialBtn',
-    'tokenAnalytics',
-    'perfShield',
-    'composerWaxSeal',
-    'contextMenu',
-    'deadlockHealer',
-    'coldBootHealer',
-    'zoomShortcuts',
-    'cdpAutoRelaunch',
-    'customCss'
-  ]) {
-    if (typeof currentCfg.modules[modKey] !== 'boolean') {
-      currentCfg.modules[modKey] = true;
+
+  const launchAgentTarget = !isCustomSandboxTarget ? resolveDarwinLaunchAgentTarget() : null;
+  const launchAgentPresent = !isCustomSandboxTarget && hasInstalledLaunchAgent();
+  const priorServiceModeManual =
+    currentCfg.serviceMode === 'manual' || priorInstallState?.serviceMode === 'manual';
+  const launchAgentRemovedOnUpgrade = isActiveInstall && !launchAgentPresent;
+  const launchAgentDisabledInLaunchd =
+    !isCustomSandboxTarget &&
+    Boolean(launchAgentTarget?.label) &&
+    isDarwinLaunchAgentExplicitlyDisabled(launchAgentTarget.label);
+  const preserveNoService =
+    !isCustomSandboxTarget &&
+    !noService &&
+    !explicitEnableService &&
+    (priorServiceModeManual || launchAgentRemovedOnUpgrade || launchAgentDisabledInLaunchd);
+
+  if (!canWriteUserCfg) {
+    currentCfg = {
+      enabled: false,
+      channel: cliChannel || 'auto',
+      modules: {
+        metrics: false,
+        quotaBar: false,
+        cdpAutoRelaunch: false,
+        autoEnableContextUsageIndicator: false
+      }
+    };
+  } else {
+    if (typeof currentCfg.enabled !== 'boolean') currentCfg.enabled = true;
+    if (cliChannel) {
+      currentCfg.channel = cliChannel;
+    } else if (!currentCfg.channel) {
+      currentCfg.channel = 'auto';
     }
-  }
-  if (typeof currentCfg.modules.quotaBar !== 'boolean') {
-    currentCfg.modules.quotaBar = false;
-  }
-  delete currentCfg.modules.customJs;
-  delete currentCfg.modules.updateCheck;
-  // 自动清理早期版本遗留在 user/config.json 中的出厂默认 selectors，确保后续升级由 core/runtime.js 统一托管
-  if (currentCfg.selectors && typeof currentCfg.selectors === 'object') {
-    if (currentCfg.selectors.inputBoxId === 'antigravity.agentSidePanelInputBox') {
-      delete currentCfg.selectors;
-    } else if (
-      typeof currentCfg.selectors.excludeI18n === 'string' &&
-      (!currentCfg.selectors.excludeI18n.includes('.monaco-editor') ||
-        (currentCfg.selectors.excludeI18n.startsWith('code, pre, kbd, samp') &&
-          !currentCfg.selectors.excludeI18n.includes('[data-markdown-root]')))
+    if (preset) {
+      currentCfg.preset = preset === 'high-contrast' ? 'morandi' : preset;
+    } else if (!currentCfg.preset || currentCfg.preset === 'high-contrast') {
+      currentCfg.preset = 'morandi';
+    }
+    if (darkPreset) {
+      currentCfg.darkPreset = darkPreset;
+    } else if (!currentCfg.darkPreset) {
+      currentCfg.darkPreset = 'onyx';
+    }
+    const rawTokenIcon = String(currentCfg.tokenIconStyle ?? '').trim().toLowerCase();
+    if (
+      rawTokenIcon === 'color' ||
+      rawTokenIcon === 'colorful' ||
+      rawTokenIcon === 'colour' ||
+      rawTokenIcon === 'original' ||
+      rawTokenIcon === '彩色' ||
+      rawTokenIcon === '原色'
     ) {
-      delete currentCfg.selectors.excludeI18n;
-      if (Object.keys(currentCfg.selectors).length === 0) {
-        delete currentCfg.selectors;
+      currentCfg.tokenIconStyle = 'color';
+    } else {
+      currentCfg.tokenIconStyle = 'monochrome';
+    }
+    if (noService) {
+      currentCfg.serviceMode = 'manual';
+    } else if (explicitEnableService) {
+      currentCfg.serviceMode = 'launchagent';
+    } else if (!isCustomSandboxTarget && !preserveNoService && !hasFlag('--skip-service-restart')) {
+      currentCfg.serviceMode = 'launchagent';
+    }
+    currentCfg.installedLocale = 'zh-CN';
+    if ('fontMode' in currentCfg) {
+      delete currentCfg.fontMode;
+    }
+    if (!currentCfg.modules || typeof currentCfg.modules !== 'object' || Array.isArray(currentCfg.modules)) {
+      currentCfg.modules = {};
+    }
+    for (const modKey of [
+      'i18n',
+      'metrics',
+      'metricsOfficialBtn',
+      'tokenAnalytics',
+      'perfShield',
+      'composerWaxSeal',
+      'contextMenu',
+      'deadlockHealer',
+      'coldBootHealer',
+      'zoomShortcuts',
+      'cdpAutoRelaunch',
+      'customCss'
+    ]) {
+      if (typeof currentCfg.modules[modKey] !== 'boolean') {
+        currentCfg.modules[modKey] = true;
       }
     }
-  }
-  if (canWriteUserCfg) {
-    const tmpCfgPath = `${userConfigPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    writePrivateFileSync(tmpCfgPath, JSON.stringify(currentCfg, null, 2) + '\n', 'utf8', 0o600);
-    fs.renameSync(tmpCfgPath, userConfigPath);
+    if (typeof currentCfg.modules.quotaBar !== 'boolean') {
+      currentCfg.modules.quotaBar = false;
+    }
+    delete currentCfg.modules.customJs;
+    delete currentCfg.modules.updateCheck;
+    // 自动清理早期版本遗留在 user/config.json 中的出厂默认 selectors，确保后续升级由 core/runtime.js 统一托管
+    if (currentCfg.selectors && typeof currentCfg.selectors === 'object') {
+      if (currentCfg.selectors.inputBoxId === 'antigravity.agentSidePanelInputBox') {
+        delete currentCfg.selectors;
+      } else if (
+        typeof currentCfg.selectors.excludeI18n === 'string' &&
+        (!currentCfg.selectors.excludeI18n.includes('.monaco-editor') ||
+          (currentCfg.selectors.excludeI18n.startsWith('code, pre, kbd, samp') &&
+            !currentCfg.selectors.excludeI18n.includes('[data-markdown-root]')))
+      ) {
+        delete currentCfg.selectors.excludeI18n;
+        if (Object.keys(currentCfg.selectors).length === 0) {
+          delete currentCfg.selectors;
+        }
+      }
+    }
+    const nextCfgRaw = JSON.stringify(currentCfg, null, 2) + '\n';
+    if (!fs.existsSync(userConfigPath) || origUserCfgRaw !== nextCfgRaw) {
+      const tmpCfgPath = `${userConfigPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        writePrivateFileSync(tmpCfgPath, nextCfgRaw, 'utf8', 0o600);
+        fs.renameSync(tmpCfgPath, userConfigPath);
+      } catch (err) {
+        try {
+          if (fs.existsSync(tmpCfgPath)) fs.unlinkSync(tmpCfgPath);
+        } catch {}
+        if (isReadOnlyFsError(err)) {
+          const msg = 'user/ directory or config.json is read-only; skipped persisting config.json updates and continued install.';
+          console.warn(`[Install] Warning: ${msg}`);
+          warnings.push(msg);
+        } else {
+          throw err;
+        }
+      }
+    }
   }
 
   const officialPluginsStatus = syncBundledOfficialPlugins(__dirname, targetDir, {
@@ -2454,7 +2980,7 @@ async function runInstall() {
   });
   const contextUsageIndicatorStatus = ensureHostContextUsageIndicatorDefault({
     deployToHostConfig: !isCustomSandboxTarget,
-    enabled: currentCfg.modules?.autoEnableContextUsageIndicator !== false,
+    enabled: canWriteUserCfg && currentCfg.modules?.autoEnableContextUsageIndicator !== false,
     targetDir
   });
 
@@ -2467,7 +2993,9 @@ async function runInstall() {
 
   if (!isCustomSandboxTarget) {
     // 自动检查并修补 ~/.antigravity/argv.json (兼容 1.x) 与 macOS 单图标模式 / 可选启动器 (2.33.0+)
-    argvStatus = ensureArgvRemoteDebugging(currentCfg.channel);
+    argvStatus = canWriteUserCfg
+      ? ensureArgvRemoteDebugging(currentCfg.channel, targetDir)
+      : { skipped: true, reason: 'invalid-user-config' };
     launcherStatus = ensureCdpLaunchers(currentCfg.channel, { withLauncher: hasFlag('--with-launcher') });
 
     // 创建兼容包装脚本 ~/.gemini/antigravity/scripts/antigravity-font-daemon.mjs
@@ -2495,13 +3023,34 @@ async function runInstall() {
         manualStartCommand: `node ${JSON.stringify(realDaemon)}`,
         manualOnceCommand: `node ${JSON.stringify(realDaemon)} --once`
       };
+    } else if (preserveNoService) {
+      // 升级阶段尊重用户此前关闭/移除的 LaunchAgent 选择，除非显式传入 --register-service / --with-service
+      serviceInfo = {
+        skipped: true,
+        reason: priorServiceModeManual
+          ? 'preserved-manual-service-mode'
+          : launchAgentDisabledInLaunchd
+          ? 'preserved-launchd-disabled'
+          : 'preserved-removed-launchagent',
+        enableCommand: `node ${JSON.stringify(path.join(targetDir, 'install.mjs'))} install --register-service`,
+        manualStartCommand: `node ${JSON.stringify(realDaemon)}`,
+        manualOnceCommand: `node ${JSON.stringify(realDaemon)} --once`
+      };
     } else if (hasFlag('--skip-service-restart')) {
-      // 热升级阶段 A 传入 --skip-service-restart 时先执行 --once 实机验活，验收通过后再由外层统一重启服务
+      // 传入 --skip-service-restart 时先执行 --once 实机验活，验收通过后再由外层统一重启服务
       serviceInfo = { skipped: true, reason: 'skip-service-restart' };
     } else {
       // 注册/更新 macOS LaunchAgent 自启服务
-      serviceInfo = registerSystemService(wrapperDaemon, targetDir);
+      serviceInfo = registerSystemService(wrapperDaemon, targetDir, {
+        reenableIfDisabled: explicitEnableService
+      });
     }
+
+    writeInstallState(targetDir, {
+      active: true,
+      serviceMode: noService || preserveNoService ? 'manual' : 'launchagent',
+      installedAt: new Date().toISOString()
+    });
 
     // 立即执行一次 --once 同步注入
     spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', realDaemon, '--once'], {
@@ -2518,6 +3067,8 @@ async function runInstall() {
   if (
     needsCdpRelaunch &&
     !noService &&
+    !preserveNoService &&
+    canWriteUserCfg &&
     !hasFlag('--skip-service-restart') &&
     !hasFlag('--no-auto-relaunch') &&
     currentCfg.enabled !== false &&
@@ -2594,7 +3145,6 @@ async function runInstall() {
   }
 
   const fontsReport = buildFontReport(postEnv);
-  const warnings = [];
   if (!isCustomSandboxTarget && serviceInfo && typeof serviceInfo === 'object' && serviceInfo.serviceWarning) {
     warnings.push(serviceInfo.serviceWarning);
   }
@@ -2716,8 +3266,20 @@ function migrateLegacyChuanbanQuotaUserBlocks(targetUserDir, backupsDir) {
       writePrivateFileSync(path.join(backupDir, item.filename), item.orig, 'utf8', 0o600);
     }
     const tmpPath = `${item.filePath}.tmp.${process.pid}.${Date.now()}`;
-    writePrivateFileSync(tmpPath, item.next, 'utf8', 0o600);
-    fs.renameSync(tmpPath, item.filePath);
+    try {
+      writePrivateFileSync(tmpPath, item.next, 'utf8', 0o600);
+      fs.renameSync(tmpPath, item.filePath);
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {}
+      if (isReadOnlyFsError(err)) {
+        result.skippedReadOnly = true;
+        result.warning = `user/ directory or ${item.filename} is read-only; skipped on-disk legacy quota block cleanup (daemon still filters legacy blocks in memory).`;
+        continue;
+      }
+      throw err;
+    }
     result.files.push({
       file: item.filename,
       removedBlocks: item.removedBlocks,
@@ -2726,7 +3288,7 @@ function migrateLegacyChuanbanQuotaUserBlocks(targetUserDir, backupsDir) {
     });
   }
 
-  result.cleaned = true;
+  result.cleaned = result.files.length > 0;
   result.backupDir = backupDir;
   return result;
 }
@@ -3356,8 +3918,7 @@ async function runRollback() {
   const targetPrev = path.join(targetDir, 'core.prev');
   const backupsDir = path.join(targetDir, 'backups');
 
-  const isValidCoreBackup = (dir) =>
-    fs.existsSync(path.join(dir, 'daemon.mjs')) && fs.existsSync(path.join(dir, 'runtime.js'));
+  const isValidCoreBackup = (dir) => verifyCoreDirIntegrity(dir).ok;
 
   let restoreSource = null;
   if (isValidCoreBackup(targetPrev)) {
@@ -3365,7 +3926,7 @@ async function runRollback() {
   } else if (fs.existsSync(backupsDir)) {
     const stamps = fs
       .readdirSync(backupsDir)
-      .filter((name) => !name.endsWith('-user') && isValidCoreBackup(path.join(backupsDir, name)))
+      .filter((name) => !name.endsWith('-user') && !name.endsWith('-legacy-quota-user') && isValidCoreBackup(path.join(backupsDir, name)))
       .sort()
       .reverse();
     if (stamps.length > 0) {
@@ -3374,7 +3935,24 @@ async function runRollback() {
   }
 
   if (!restoreSource) {
-    console.error(`[ERROR] No valid core backup found at ${targetPrev} or ${backupsDir}`);
+    console.error(`[ERROR] No valid SHA-256 verified core backup found at ${targetPrev} or ${backupsDir}`);
+    process.exit(1);
+  }
+
+  const stageCore = path.join(targetDir, `core.rollback-stage-${process.pid}-${Date.now()}`);
+  const oldCoreTmp = path.join(targetDir, `core.rollback-old-${process.pid}-${Date.now()}`);
+  try {
+    copyDirRecursive(restoreSource, stageCore);
+    tightenPermissions(stageCore);
+    const stageCheck = verifyCoreDirIntegrity(stageCore);
+    if (!stageCheck.ok) {
+      throw new Error(`staged backup failed integrity check: ${stageCheck.reason || JSON.stringify(stageCheck.modified || [])}`);
+    }
+  } catch (err) {
+    try {
+      fs.rmSync(stageCore, { recursive: true, force: true });
+    } catch {}
+    console.error(`[ERROR] Rollback staging failed; existing installation left untouched: ${err?.message || err}`);
     process.exit(1);
   }
 
@@ -3393,26 +3971,58 @@ async function runRollback() {
     }
   }
 
-  fs.rmSync(targetCore, { recursive: true, force: true });
-  copyDirRecursive(restoreSource, targetCore);
-  tightenPermissions(targetCore);
+  try {
+    if (fs.existsSync(targetCore)) {
+      fs.renameSync(targetCore, oldCoreTmp);
+    }
+    fs.renameSync(stageCore, targetCore);
+    const postCheck = verifyCoreIntegrity(targetDir);
+    if (!postCheck.ok) {
+      throw new Error(`post-rollback integrity check failed: ${postCheck.reason || JSON.stringify(postCheck.modified || [])}`);
+    }
+    try {
+      fs.rmSync(oldCoreTmp, { recursive: true, force: true });
+    } catch {}
+  } catch (err) {
+    try {
+      fs.rmSync(stageCore, { recursive: true, force: true });
+    } catch {}
+    if (!fs.existsSync(targetCore) && fs.existsSync(oldCoreTmp)) {
+      try {
+        fs.renameSync(oldCoreTmp, targetCore);
+      } catch {}
+    }
+    console.error(`[ERROR] Rollback swap failed: ${err?.message || err}`);
+    process.exit(1);
+  }
 
-  // 重启守护进程并立即执行一次 --once 重新注入（沙箱 --target-dir / --skip-service-restart / --no-service 模式下跳过全局服务干预）
+  // 重启守护进程并立即执行一次 --once 重新注入（沙箱 --target-dir / --skip-service-restart / --no-service / 手动禁用模式下跳过全局服务干预）
   const realDaemon = path.join(targetCore, 'daemon.mjs');
   if (!isCustomSandboxTarget) {
     if (!skipServiceRestart && hasInstalledLaunchAgent()) {
       try {
         const target = resolveDarwinLaunchAgentTarget();
-        if (target.exists) {
-          ensureDarwinLaunchAgentRunning({
-            uid: target.uid,
-            label: target.label,
-            plistPath: target.activePlist
-          });
-        } else {
-          execSync(
-            `launchctl kickstart -k gui/${target.uid}/com.antigravity.customfont 2>/dev/null || launchctl kickstart -k gui/${target.uid}/com.antigravity.theme 2>/dev/null || true`
-          );
+        let manualMode = readInstallState(targetDir)?.serviceMode === 'manual';
+        try {
+          const ucfgPath = path.join(targetDir, 'user', 'config.json');
+          if (fs.existsSync(ucfgPath)) {
+            const ucfg = JSON.parse(fs.readFileSync(ucfgPath, 'utf8').replace(/^\uFEFF/, ''));
+            if (ucfg && ucfg.serviceMode === 'manual') manualMode = true;
+          }
+        } catch {}
+        const disabledInLaunchd = isDarwinLaunchAgentExplicitlyDisabled(target.label);
+        if (!manualMode && !disabledInLaunchd) {
+          if (target.exists) {
+            ensureDarwinLaunchAgentRunning({
+              uid: target.uid,
+              label: target.label,
+              plistPath: target.activePlist
+            });
+          } else {
+            execSync(
+              `launchctl kickstart -k gui/${target.uid}/com.antigravity.customfont 2>/dev/null || launchctl kickstart -k gui/${target.uid}/com.antigravity.theme 2>/dev/null || true`
+            );
+          }
         }
       } catch {}
     }
@@ -4005,12 +4615,10 @@ async function runInstallFonts() {
 }
 
 async function runUninstall() {
-  const home = os.homedir();
   const defaultTarget = resolveGlobalInstallDir();
   const targetDir = path.resolve(getArg('--target-dir', resolveDefaultTargetDir()));
   const isCustomSandboxTarget =
     hasFlag('--target-dir') && !isSameTargetPath(targetDir, defaultTarget) && !hasFlag('--register-service');
-  const userConfigPath = path.join(targetDir, 'user', 'config.json');
   const realDaemon = path.join(targetDir, 'core', 'daemon.mjs');
 
   if (isCustomSandboxTarget) {
@@ -4022,31 +4630,30 @@ async function runUninstall() {
     return;
   }
 
-  // 1. 先移除 macOS LaunchAgent 开机自启服务（防止 KeepAlive 自动拉起），再彻底终止残留后台守护进程，消除与 --once 还原注入的并发竞态
+  // 1. 先移除 macOS LaunchAgent 开机自启服务（防止 KeepAlive 自动拉起），再彻底终止残留后台守护进程，消除与 --cleanup-only 还原注入的并发竞态
   removeSystemService();
   stopRunningDaemonProcesses();
+
+  // 2. 在回滚 argv.json 调试端口与移除 .cache/ 前，直接以 --cleanup-only 向打开窗口发送禁用还原载荷（无需触碰 user/config.json，兼容只读 user/ 目录与损坏配置）
+  if (fs.existsSync(realDaemon)) {
+    try {
+      spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', realDaemon, '--cleanup-only'], {
+        stdio: 'ignore',
+        timeout: 12000
+      });
+    } catch {}
+  }
+
+  // 3. 移除启动器、托管官方插件，回滚由补丁开启的宿主配额指示器与 argv.json 调试端口，并清空 .cache/（含 install-state.json 活跃安装标记）
   removeCdpLaunchers();
   removeBundledOfficialPlugins();
   rollbackHostContextUsageIndicatorDefault(targetDir);
+  rollbackArgvRemoteDebugging(targetDir);
   try {
     const cacheDir = path.join(targetDir, '.cache');
     if (fs.existsSync(cacheDir)) fs.rmSync(cacheDir, { recursive: true, force: true });
   } catch {}
-
-  // 2. 在无后台守护进程干扰的纯净状态下，向打开的窗口发送一次禁用还原载荷，即时卸载样式并恢复英文原貌
-  if (fs.existsSync(userConfigPath) && fs.existsSync(realDaemon)) {
-    try {
-      const origRaw = fs.readFileSync(userConfigPath, 'utf8');
-      const cfg = JSON.parse(origRaw.replace(/^\uFEFF/, ''));
-      cfg.enabled = false;
-      writePrivateFileSync(userConfigPath, JSON.stringify(cfg, null, 2) + '\n', 'utf8', 0o600);
-      spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', realDaemon, '--once'], {
-        stdio: 'ignore'
-      });
-      writePrivateFileSync(userConfigPath, origRaw, 'utf8', 0o600);
-    } catch {}
-  }
-  console.log('[Uninstall] Stopped daemon, removed LaunchAgent, CDP launchers & bundled official plugins, and unloaded live styles. User config in ~/.gemini/antigravity/theme-patch/user/ is preserved.');
+  console.log('[Uninstall] Stopped daemon, removed LaunchAgent, CDP launchers, patch-added argv debug ports & bundled official plugins, and unloaded live styles. User config in ~/.gemini/antigravity/theme-patch/user/ is preserved.');
 }
 
 function assertMacOS() {

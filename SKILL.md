@@ -75,7 +75,7 @@ chuanban-antigravity-theme/
 │   ├── chuanban-antigravity-themes/# Layer 1：8 套合规 PluginThemeItem 官方主题插件（由 scripts/build.mjs 自动生成）
 │   └── chuanban-token-analytics/   # Layer 2：零 CDP 官方原生双入口 Token 统计 Sidecar UI Plugin（实时昼夜与预设主题联动 #71、空闲 120s 内存缓存自动释放、/pane AUX_PANE + /global SIDEBAR + --standalone --open、多彩/单色图标、All/App/Stable/Insiders/CLI、step_type=23 压缩计价、0700/0600 持久化索引、免修饰键多日期并集筛选、2026-12-01 Gemini 4 费率、无 Shell 流式 spawn + StringDecoder + AGY_CLI_DISABLE_AUTO_UPDATE=true 官方 `agy usage --json` CLI 与 /btw 去重）
 ├── src/                            # 【Layer 3 模块化源码】styles/00..05-*.css（零 :has()）、runtime/00..09-*.js（含合规 CLI 驱动的 08b-sidebar-quota.js）、i18n/base-zh-CN.json 与自动生成的 chuanban-themes-bundle.json
-├── scripts/                        # 统一构建与校验管线（build.mjs [含零 :has() 与主题零 :nth-*/:empty 永久门禁] / lib-css-optimize.mjs / build-official-theme-plugin.mjs / 14 项 verify-*.mjs）
+├── scripts/                        # 统一构建与校验管线（build.mjs [含零 :has() 与主题零 :nth-*/:empty 永久门禁] / lib-css-optimize.mjs / build-official-theme-plugin.mjs / 15 项 verify-*.mjs）
 ├── core/                           # 【只读内核】由 scripts/build.mjs 编译产出，随版本升级原子替换，Agent 严禁直接篡改
 │   ├── manifest.json               # 版本号（6.3.16）、平台声明（darwin）、minInsidersBuild（20261101000000）、bundledPlugins、资源地址与 core/* 四件套 SHA-256 校验清单
 │   ├── daemon.mjs                  # macOS Node CDP 守护进程（运行时 core/manifest.json SHA-256 强校验、按模块开关裁剪 quotaBar/metrics/contextMenu 与按需懒构建/释放 Swarm iframe 载荷、条件懒加载 node:sqlite [兼容 quotaBarSmartRefresh] 与空闲会话缓存清空、宿主独占指纹门禁、Electron Isolated Context 原生右键菜单 REV=3 汉化钩子、macOS 实盘外部 IDE 探测与 0600 磁盘缓存、无 Shell execFile 浏览器/外部 IDE 桥接、无 Shell 流式 spawn + StringDecoder + AGY_CLI_DISABLE_AUTO_UPDATE=true + 单实例 drain guard + SIGKILL 升级官方 `agy usage --json` CLI 引擎、解耦 90s 会话冷启动配额水合与默认关闭的 quotaBarSmartRefresh 按消耗智能刷新状态机 [兼容只读 user/ 目录]、user/custom.css 旧配额块内存热过滤、2.40.0 sidebar-agent-row-provisioning-status 与 10 类 PDF excludeI18n 迁移、Browser 级 CDP 事件发现与 SingletonLock 零子进程空闲短路、M2 非拉黑 WAL 增量暂缓 + 自适应 35s~120s 接管窗口 + 双通道独立接力、融合胶囊与上下文三段拆解 SQLite 增量同步、Swarm 子帧同步与 2.5s 热重载感知）
@@ -83,7 +83,7 @@ chuanban-antigravity-theme/
 │   ├── theme.css                   # 构建期预编译 Blink 哈希分桶 + 无损压缩纯语义变量样式表（零 `:has()`、THEME_ONLY_CSS 零 `:nth-*/:empty`，由 src/styles/*.css 经 scripts/lib-css-optimize.mjs 编译产出）
 │   └── i18n.json                   # 4,391 条零冲突紧凑 JSON 基准词典（挂载至 Object.create(null)，含构建期大小写唯一性硬门禁）
 └── user/                           # 【用户改装层】升级 100% 保留，守护进程每 2.5s 检测 mtimeMs 热重载注入
-    ├── config.json                 # 开关配置（enabled / channel / preset / darkPreset / tokenIconStyle / quotaBarSmartRefresh / installedLocale / metricsMode / contextLimit / contextLimitOverride / tokenPricing / modules / themeVars / darkThemeVars）
+    ├── config.json                 # 开关配置（enabled / channel / serviceMode / preset / darkPreset / tokenIconStyle / quotaBarSmartRefresh / installedLocale / metricsMode / contextLimit / contextLimitOverride / tokenPricing / modules / themeVars / darkThemeVars）
     ├── custom.css                  # 自定义追加 CSS（独立挂载于 #antigravity-user-custom-style）
     └── i18n.override.json          # 自定义词条覆盖或新增（支持扁平键值对或 "exact": { ... }，优先级高于 core/i18n.json 与菜单词表）
 ```
@@ -139,8 +139,11 @@ node install.mjs install
 # 可选：安装时直接指定初始浅色预设或黑夜预设（支持 morandi / meadow / absolutely / native 及 onyx / forest-night / claude-warm）
 node install.mjs install --preset meadow --dark-preset forest-night
 
-# 可选：无常驻后台模式（不注册 LaunchAgent，移除已有常驻服务且不触发自动重启接管；后续按需手动运行 daemon）
+# 可选：无常驻后台模式（不注册 LaunchAgent，持久化 serviceMode: "manual"，移除已有常驻服务且不触发自动重启接管；后续普通升级会自动保留无常驻状态）
 node install.mjs install --no-service
+
+# 可选：若此前使用 --no-service、手动删除 plist 或 launchctl disable 了常驻服务，显式重新启用 LaunchAgent
+node install.mjs install --register-service
 
 # 可选：禁用本次 install 的空闲自动重启接管
 node install.mjs install --no-auto-relaunch
@@ -210,7 +213,7 @@ node install.mjs verify
 ```
 - **`preset`（浅色与原版预设）**：`"morandi"`（默认莫兰迪古典矿物）、`"meadow"`（**草墨石砚**：`2560×1792` 细磨灰石画布 × 石砚青灰外框 × 森草绿 `1px` 现代扁平配无衬线正文与 macOS 活字润墨）、`"absolutely"`（致敬 Claude 书卷暖白）、`"native"`（官方原版配色与原版字体，补齐 `Google Sans Code` + `PingFang SC`）、`"claude-desktop-purewhite"`（莫兰迪素绢浅雾）、`"vintage-deep"`（莫兰迪敦煌古壁）；旧版 `"high-contrast"` 升级时自动平滑映射至 `"morandi"`。
 - **`darkPreset`（黑夜配色预设）**：默认 `"onyx"`（深海冷碳黑）；设为 `"forest-night"`（**幽林深色**：暖松炭黑 × 翠草绿现代扁平无衬线夜间，外观面板 **🌲 松树按钮**）或 `"claude-warm"`（**暖纸深色**：书卷暖炭夜间，外观面板 **📖 书卷按钮**）并自动持久化。
-- **`tokenIconStyle`（Token 统计侧栏图标样式）**：默认 `"monochrome"`（单色线条图标，与左侧扩展栏原生图标统一）；设为 `"original"` 恢复原色多彩看板图标（可直接在外观界面底部绿框「插件设置」实时切换）。
+- **`tokenIconStyle`（Token 统计侧栏图标样式）**：默认 `"monochrome"`（单色线条图标，与左侧扩展栏原生图标统一）；设为 `"color"`（兼容旧别名 `"original"`）恢复原色多彩看板图标（可直接在外观界面底部绿框「插件设置」实时切换）。
 - **`quotaBarSmartRefresh`（侧栏配额卡片按消耗智能自动刷新）**：默认 `false`（严格零定时轮询）；仅当用户显式开启侧栏配额卡片（`modules.quotaBar: true`）且在外观底部绿框「插件设置」中主动打开本开关时生效——通过 SQLite 会话增量消耗门控（有真实 token 消耗后延迟触发，无对话/不可见/冷却期内零 CLI 调用，且兼容只读 `user/` 目录权限保护）。
 - **「跟随系统 / Follow System」开关**：直接复用客户端自身 `system` 主题模式，不新增 `config.json` 字段；开启后随 macOS 系统深浅自动在当前任意 `preset` 与 `darkPreset` 配对之间切换。
 - **`modules.i18n` / `installedLocale`**：默认启用中文汉化（也可直接在外观界面点击 **`[ EN | 中文 ]`** 一键零重刷切换并自动落盘，零 CDP Token 统计 Sidecar 会同步跟随切换中英文）；若将 `"installedLocale"` 设为 `"none"` 则完全不加载汉化词典。
@@ -255,7 +258,7 @@ git pull && node install.mjs install
 # 一键回滚至上一次自动备份的快照版本并立即重注（内置 LaunchAgent LWCR 自愈并自动清理新增托管样式表）
 node install.mjs rollback
 
-# 卸载：停止 LaunchAgent 服务与后台守护进程、移除托管原生插件、精准回滚由补丁开启的 contextUsageIndicatorEnabled 并清理 .cache/，将已打开窗口即时还原为官方原貌（保留 user/ 配置）
+# 卸载：停止 LaunchAgent 服务与后台守护进程、移除托管原生插件、精准回滚由补丁开启的 contextUsageIndicatorEnabled 与补丁写入的 argv.json 调试端口并清理 .cache/，将已打开窗口即时还原为官方原貌（保留 user/ 配置）
 node install.mjs uninstall
 ```
 
@@ -264,7 +267,7 @@ node install.mjs uninstall
 ## 六、安全加固约束
 
 1. **零任意代码注入、零私有配额 RPC & 零对话流操控**：已移除 `user/custom.js` 动态前端 JS 执行（`new Function` / `window.__AG_PATCH_CTX__`）与外部 `antigravity-zh-title-patch.py` Python 脚本自动调用；**持续整块排除上游 Amark 提示词注入、自动点击发送对话流桥接与 Amark 安装引导**；可选侧栏实时配额卡片（`08b-sidebar-quota.js` / `modules.quotaBar: false` 默认关闭且零注入）已按上游 `v6.3.6`（#75）**100% 移除 React Fiber 窃取与私有 RPC `retrieveUserQuotaSummary`**，仅由守护进程经 macOS 无 Shell 流式 `spawn` + `StringDecoder` + `AGY_CLI_DISABLE_AUTO_UPDATE=true` + 单实例 drain guard 调用官方公开 `agy usage --json` CLI（支持 `90s` 会话冷启动自动水合、手动刷新与默认关闭的 `quotaBarSmartRefresh` 按消耗门控刷新，零定时盲扫）；`user/` 层仅支持声明式配置（`config.json`）、纯 CSS（`custom.css`）与词典覆盖（`i18n.override.json`）。
-2. **运行时 SHA-256 强校验（Fail-Closed）**：`core/daemon.mjs` 在启动（含 `--keep-alive` 接管路径）及每次内核热重载前逐字节核验 `core/manifest.json` 中 4 个核心文件的 SHA-256 与文件大小；若发现缺失或篡改，启动阶段立即以非零退出，运行期间拒绝继续注入。
-3. **零后台自动联网更新**：已移除在线自更新模块与 24 小时后台联网检测，守护进程日常运行不向任何远端 GitHub/镜像发起自动请求；版本更新完全由用户或 Agent 在本地仓库显式执行 `git pull && node install.mjs install` 完成，升级与回滚均使用 `0700`/`0600` 暂存目录并严格保留 `--no-service` 无常驻安装模式。
-4. **默认纯离线只读 Sidecar、属主独占权限、无 Shell 外部桥接与下载/解压安全隔离**：`plugins/chuanban-token-analytics/` 默认只读本地 SQLite、零网络外连、零后台轮询，并在空闲 `120s` 后自动释放内存缓存（Sidecar 主题同步消息严格校验 `event.source === window.parent` 并拦截 `url(...)`）；其持久化索引缓存收口至 `~/.gemini/antigravity/theme-patch/.cache/sidecar-token-analytics-index.json`（`0700`/`0600` 属主独占权限，拒绝公共 `/tmp`）；可选实时配额（看板「实时配额」与默认关闭的侧栏卡片）均经 macOS 无 Shell 流式 `spawn`（`shell: false` + `AGY_CLI_DISABLE_AUTO_UPDATE=true` + 早解析 JSON 终止 + `SIGTERM`→`SIGKILL` 升级 + 单实例并发排空）调用官方公开 CLI `agy usage --json`（冷却防抖 + `/api/quota` Loopback Host/Origin CSRF 校验）；安装目录 `~/.gemini/antigravity/theme-patch/`、LaunchAgent `.plist`（含 `AbandonProcessGroup: true` 与 LWCR 自愈）、包装脚本、`.cache/` 缓存（含 `host-config-changes.json` 留痕）、旧配额 CSS 清理备份、PID/按通道冷却锁、字体下载缓存与临时 `.zip` 解压目录、原子写入配置文件（严格尊重用户只读 `user/` 目录权限锁）及日志统一收紧为 `0700` / `0600`；外部浏览器预览（`.html/.pdf/.svg` 白名单）与实盘外部 IDE 唤起强制使用 `execFile`（零 Shell 执行）并校验 `file://`、`realpathSync`、普通文件属性与 `350ms` 节流；字体自动下载强制校验二进制魔数与 **SHA-256** 并熔断 HTML 拦截页，`.zip` 解压阶段忽略符号链接并按文件名安全拷贝至 `~/Library/Fonts`；守护进程与 `relaunch` 日志自动脱敏代理 URL 凭据与 iframe URL `token` 参数。
-5. **可选无常驻模式**：如不需要后台 LaunchAgent，可使用 `node install.mjs install --no-service` 部署后按需手动执行 `daemon.mjs` 或 `daemon.mjs --once`（不会触发安装期自动重启接管，且后续运行 `rollback` 会自动延续无常驻状态）。
+2. **全链路 SHA-256 强校验与损坏配置 Fail-Safe**：`install.mjs install` 在部署前严格核验源端与目标 `core/manifest.json` 4 文件 SHA-256（绝不在安装期原地重算覆写清单）；`install.mjs rollback` 校验备份全部 4 个核心文件与清单 SHA-256 并经暂存目录原子切换；`core/daemon.mjs` 在启动（含 `--keep-alive`）及每次热重载前逐字节核验清单；当既有 `user/config.json` 语法损坏时，守护进程与安装器自动进入安全关闭态（禁用补丁、SQLite 指标、侧栏配额与自动重启），绝不静默恢复默认开启。
+3. **零后台自动联网更新与 CDP 严苛来源/上下文隔离**：已移除在线自更新模块与 24 小时后台联网检测，版本更新统一由本地显式执行 `git pull && node install.mjs install` 完成；CDP 来源校验采用严格 URL 协议/主机/端口边界解析（阻断 `http://localhost.evil.com`、`http://localhost@evil.com` 等前缀绕过），全部 `Runtime.bindingCalled` 桥接强制绑定主帧默认执行上下文（`mainDefaultContextId`），拒绝子 `iframe` 或非授权来源调用。
+4. **默认纯离线只读 Sidecar、属主独占权限、无 Shell 外部桥接与下载/解压安全隔离**：`plugins/chuanban-token-analytics/` 默认只读本地 SQLite、零网络外连、零后台轮询，并在空闲 `120s` 后自动释放内存缓存（Sidecar 主题同步消息严格校验 `event.source === window.parent` 并拦截 `url(...)`）；其持久化索引缓存收口至 `~/.gemini/antigravity/theme-patch/.cache/sidecar-token-analytics-index.json`（`0700`/`0600` 属主独占权限，拒绝公共 `/tmp`）；可选实时配额（看板「实时配额」与默认关闭的侧栏卡片）均经 macOS 无 Shell 流式 `spawn`（`shell: false` + `AGY_CLI_DISABLE_AUTO_UPDATE=true` + 早解析 JSON 终止 + `SIGTERM`→`SIGKILL` 升级 + 单实例并发排空）调用官方公开 CLI `agy usage --json`（冷却防抖 + `/api/quota` Loopback Host/Origin CSRF 校验）；安装目录、LaunchAgent `.plist`（含 `AbandonProcessGroup: true` 与 LWCR 自愈）、包装脚本、`.cache/` 缓存（含 `host-config-changes.json` 对宿主配额指示器与 `argv.json` 调试端口的归属留痕，卸载时精准回滚）、旧配额 CSS 清理备份、PID/按通道冷却锁、字体下载缓存与临时 `.zip` 解压目录、全部配置持久化写入与权限收紧统一遵循 `0700` / `0600` 并严格尊重用户只读 `user/` 目录权限锁（绝不强改只读目录为可写）；外部浏览器预览（`.html/.pdf/.svg` 白名单）与实盘外部 IDE 唤起强制使用 `execFile`（零 Shell 执行）并校验 `file://`、`realpathSync`、普通文件属性与 `350ms` 节流；字体自动下载强制校验二进制魔数与 **SHA-256** 并熔断 HTML 拦截页，`.zip` 解压阶段忽略符号链接并按文件名安全拷贝至 `~/Library/Fonts`；守护进程与 `relaunch` 日志自动脱敏代理 URL 凭据与 iframe URL `token` 参数。
+5. **可选无常驻模式与升级偏好保留**：如不需要后台 LaunchAgent，可使用 `node install.mjs install --no-service` 部署（持久化 `serviceMode: "manual"`）后按需手动执行 `daemon.mjs` 或 `daemon.mjs --once`；后续普通升级（`node install.mjs install`）或回滚（`rollback`）会自动延续用户此前关闭/移除或 `launchctl disable` 的 LaunchAgent 状态，仅在显式传入 `--register-service` / `--with-service` 时才重新启用。

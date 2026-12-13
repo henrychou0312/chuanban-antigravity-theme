@@ -20,12 +20,12 @@
   },
   "files": {
     "daemon.mjs": {
-      "sha256": "fffcf67311a2d0f782c081d595bcf84cc0f67b65e03a3b6f2771848458c9e7fb",
-      "bytes": 319321
+      "sha256": "a21d5854214366e4adfaa119fb8b40bd9ebdd26c1d4122a54758cc6ab54e8222",
+      "bytes": 326252
     },
     "runtime.js": {
-      "sha256": "6abeef44f0b55f6db2000a127e601c1289fb93aff9d9e1d9650d4ffa4ab9a079",
-      "bytes": 535683
+      "sha256": "a394082cdfcb3e6b50bd801c1994c65842f950fe8fc1530e94bac3d793ebdb53",
+      "bytes": 535800
     },
     "theme.css": {
       "sha256": "12d107aa85c1e247bdacd2b5f4bc893dbbb2a6a4d51ff3dd9e14e44e649f5041",
