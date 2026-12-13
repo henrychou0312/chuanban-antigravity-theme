@@ -107,17 +107,44 @@ try {
 
   // =========================================================================
   // Check 3: normal upgrade preserves previously disabled/removed LaunchAgent
+  //          WITHOUT breaking fresh in-place clone install or post-uninstall reinstall
   // =========================================================================
   {
     const runInstallSlice = extractSlice(installSrc, 'async function runInstall() {', 'function stripLegacyMarkedBlocks(', 'runInstall');
+    const regSlice = extractSlice(installSrc, 'function registerSystemService(', 'async function runInstall() {', 'registerSystemService');
+    const rollbackSlice = extractSlice(installSrc, 'async function runRollback() {', 'function sha256FileChunked(', 'runRollback');
+
     assert.ok(runInstallSlice.includes("const explicitEnableService = hasFlag('--register-service') || hasFlag('--with-service');"));
-    assert.ok(runInstallSlice.includes('const wasAlreadyInstalled = fs.existsSync(targetCore);'));
+    assert.ok(!runInstallSlice.includes('const wasAlreadyInstalled = fs.existsSync(targetCore);'), 'must not conflate targetDir/core existence with active install');
+    assert.ok(runInstallSlice.includes('const priorInstallState = !isCustomSandboxTarget ? readInstallState(targetDir) : null;'));
+    assert.ok(runInstallSlice.includes('const isActiveInstall = Boolean('));
+    assert.ok(runInstallSlice.includes('const launchAgentRemovedOnUpgrade = isActiveInstall && !launchAgentPresent;'));
     assert.ok(runInstallSlice.includes("currentCfg.serviceMode = 'manual';"));
-    assert.ok(runInstallSlice.includes('const launchAgentRemovedOnUpgrade = wasAlreadyInstalled && !launchAgentPresent;'));
+    assert.ok(runInstallSlice.includes("currentCfg.serviceMode = 'launchagent';"), 'normal LaunchAgent registration must persist serviceMode=launchagent');
     assert.ok(runInstallSlice.includes('isDarwinLaunchAgentExplicitlyDisabled(launchAgentTarget.label)'));
+    assert.ok(runInstallSlice.includes('writeInstallState(targetDir, {'));
     assert.ok(runInstallSlice.includes('else if (preserveNoService) {'));
     assert.ok(runInstallSlice.includes('!preserveNoService &&'), 'autoRelaunch must also be skipped when preserveNoService is true');
-    console.log('✓ Check 3 passed: normal upgrades preserve manual/removed/launchd-disabled LaunchAgent state unless explicitly re-enabled.');
+    assert.ok(regSlice.includes("spawnSync('launchctl', ['enable', target.domainTarget]"), 'registerSystemService must run launchctl enable on explicit re-enable');
+    assert.ok(rollbackSlice.includes("readInstallState(targetDir)?.serviceMode === 'manual'"), 'runRollback must respect manual serviceMode from install-state');
+    assert.ok(rollbackSlice.includes('isDarwinLaunchAgentExplicitlyDisabled(target.label)'), 'runRollback must respect launchctl disabled state');
+
+    // Runtime verification of install-state helper lifecycle (install -> active -> uninstall wipes .cache -> fresh)
+    const stateHelpersSlice = extractSlice(installSrc, 'function installStatePath(', 'function stripJsoncComments(', 'installState helpers');
+    const writePrivSlice = extractSlice(installSrc, 'function writePrivateFileSync(', 'function tightenPermissions(', 'writePrivateFileSync');
+    const ctx = vm.createContext({ fs, path });
+    vm.runInContext(`${writePrivSlice}\n${stateHelpersSlice}\nthis.readInstallState = readInstallState;\nthis.writeInstallState = writeInstallState;`, ctx);
+
+    const freshCloneDir = path.join(tmpRoot, 'fresh-clone-target');
+    fs.mkdirSync(path.join(freshCloneDir, 'core'), { recursive: true });
+    assert.equal(ctx.readInstallState(freshCloneDir), null, 'Fresh in-place clone with core/ must have no active install-state');
+
+    assert.equal(ctx.writeInstallState(freshCloneDir, { active: true, serviceMode: 'launchagent' }), true);
+    assert.equal(ctx.readInstallState(freshCloneDir)?.active, true, 'Active install must persist install-state');
+
+    fs.rmSync(path.join(freshCloneDir, '.cache'), { recursive: true, force: true });
+    assert.equal(ctx.readInstallState(freshCloneDir), null, 'Post-uninstall (.cache removed) must clear active install-state so reinstall registers LaunchAgent');
+    console.log('✓ Check 3 passed: active-install vs fresh-clone/post-uninstall distinction, serviceMode persistence & launchctl re-enable verified.');
   }
 
   // =========================================================================
@@ -156,18 +183,26 @@ try {
     assert.equal(ctx.readUserConfigStrict(path.join(badCfgDir, 'config.json')).status, 'missing');
     assert.equal(ctx.shouldEnableSqliteForCurrentConfig(), true);
 
-    // Verify rebuildBundleIfNeeded forces enabled=false, metrics=false, quotaBar=false, cdpAutoRelaunch=false on invalid config
-    assert.ok(daemonSrc.includes('const userCfgInvalid = !SAFE_MODE && userCfgState.status === \'invalid\';'));
+    // Verify rebuildBundleIfNeeded forces enabled=false, metrics=false, quotaBar=false, cdpAutoRelaunch=false, quotaBarSmartRefresh=false on invalid config or FORCE_CLEANUP
+    assert.ok(daemonSrc.includes("const userCfgInvalid = !SAFE_MODE && userCfgState.status === 'invalid';"));
     assert.ok(daemonSrc.includes('const enabled = FORCE_CLEANUP || userCfgInvalid ? false : SAFE_MODE ? true : userCfg.enabled !== false;'));
     assert.ok(
-      daemonSrc.includes('if (userCfgInvalid) {\n    modules.metrics = false;\n    modules.quotaBar = false;\n    modules.cdpAutoRelaunch = false;\n  }'),
-      'rebuildBundleIfNeeded must force metrics/quotaBar/cdpAutoRelaunch=false when user/config.json is invalid'
+      daemonSrc.includes('if (userCfgInvalid || FORCE_CLEANUP) {\n    modules.metrics = false;\n    modules.quotaBar = false;\n    modules.cdpAutoRelaunch = false;\n  }'),
+      'rebuildBundleIfNeeded must force metrics/quotaBar/cdpAutoRelaunch=false when user/config.json is invalid or FORCE_CLEANUP'
     );
-    console.log('✓ Check 4 passed: corrupt user/config.json fails safe (skips SQLite, disables patch/metrics/quotaBar/cdpAutoRelaunch).');
+    assert.ok(daemonSrc.includes('SAFE_MODE || FORCE_CLEANUP || userCfgInvalid'), 'quotaBarSmartRefresh must be forced false under FORCE_CLEANUP / invalid config');
+    const runInstallSlice = extractSlice(installSrc, 'async function runInstall() {', 'function stripLegacyMarkedBlocks(', 'runInstall');
+    assert.ok(
+      runInstallSlice.includes("argvStatus = canWriteUserCfg\n      ? ensureArgvRemoteDebugging(currentCfg.channel, targetDir)\n      : { skipped: true, reason: 'invalid-user-config' };"),
+      'runInstall must skip mutating host argv.json when user/config.json is invalid'
+    );
+    const doctorI18nSlice = extractSlice(installSrc, 'function buildDoctorI18nSection(', 'async function runDoctor() {', 'buildDoctorI18nSection');
+    assert.ok(doctorI18nSlice.includes('} catch {\n    patchEnabled = false;\n  }'), 'doctor i18n section must reflect fail-safe disabled state on corrupt user/config.json');
+    console.log('✓ Check 4 passed: corrupt user/config.json & FORCE_CLEANUP fail safe across daemon, install, and doctor.');
   }
 
   // =========================================================================
-  // Check 5: read-only user/ directory is never chmodded back to writable
+  // Check 5: read-only user/ directory is never forced writable AND install/uninstall do not crash or skip teardown
   // =========================================================================
   {
     // Verify ZERO raw `fs.chmodSync(USER_DIR, 0o700)` remain outside the `!fs.existsSync(USER_DIR)` branch
@@ -182,15 +217,30 @@ try {
       }
     }
 
-    // Runtime test of ensurePrivateDirRespectingReadOnly & tightenPermissions on a 0o500 read-only dir
+    // Runtime test of ensurePrivateDirRespectingReadOnly, tightenPermissions, and migrateLegacyChuanbanQuotaUserBlocks on a 0o500 read-only dir
     const helperSlice = extractSlice(daemonSrc, 'function ensurePrivateDirRespectingReadOnly(', 'function writePrivateUserConfigAtomicSync(', 'ensurePrivateDirRespectingReadOnly');
+    const writePrivSlice = extractSlice(installSrc, 'function writePrivateFileSync(', 'function tightenPermissions(', 'writePrivateFileSync');
     const tightenSlice = extractSlice(installSrc, 'function tightenPermissions(', 'function copyDirRecursive(', 'tightenPermissions');
-    const ctx = vm.createContext({ fs, path });
-    vm.runInContext(`${helperSlice}\n${tightenSlice}\nthis.ensurePrivateDirRespectingReadOnly = ensurePrivateDirRespectingReadOnly;\nthis.tightenPermissions = tightenPermissions;`, ctx);
+    const roHelperSlice = extractSlice(installSrc, 'function isReadOnlyFsError(', 'function installStatePath(', 'isReadOnlyFsError');
+    const legacyCleanupSlice = extractSlice(installSrc, 'function stripLegacyMarkedBlocks(', 'function hasRecentActiveConversationWal(', 'legacyCleanup');
+    const ctx = vm.createContext({ fs, path, process });
+    vm.runInContext(
+      `${helperSlice}\n${writePrivSlice}\n${tightenSlice}\n${roHelperSlice}\n${legacyCleanupSlice}\n` +
+        `this.ensurePrivateDirRespectingReadOnly = ensurePrivateDirRespectingReadOnly;\n` +
+        `this.tightenPermissions = tightenPermissions;\n` +
+        `this.migrateLegacyChuanbanQuotaUserBlocks = migrateLegacyChuanbanQuotaUserBlocks;`,
+      ctx
+    );
 
     const roDir = path.join(tmpRoot, 'ro-user');
+    const roBackups = path.join(tmpRoot, 'ro-backups');
     fs.mkdirSync(roDir, { mode: 0o700 });
     fs.writeFileSync(path.join(roDir, 'config.json'), '{}\n', { mode: 0o400 });
+    fs.writeFileSync(
+      path.join(roDir, 'custom.css'),
+      '/* __AG_PLUGIN_QUOTA_BAR_START__ */\n.old { display: none; }\n/* __AG_PLUGIN_QUOTA_BAR_END__ */\n.keep { color: red; }\n',
+      { mode: 0o400 }
+    );
     fs.chmodSync(roDir, 0o555);
     try {
       ctx.ensurePrivateDirRespectingReadOnly(roDir);
@@ -202,15 +252,35 @@ try {
       assert.equal(modeAfterTighten, 0o500, `tightenPermissions must strip group/other without adding write bit (got 0o${modeAfterTighten.toString(8)})`);
       const fileModeAfterTighten = fs.statSync(path.join(roDir, 'config.json')).mode & 0o777;
       assert.equal(fileModeAfterTighten, 0o400, `tightenPermissions must not add write bit to read-only file (got 0o${fileModeAfterTighten.toString(8)})`);
+
+      // Running legacy quota block cleanup on a 0o500 read-only user/ dir must gracefully skip instead of throwing EACCES
+      const legacyRes = ctx.migrateLegacyChuanbanQuotaUserBlocks(roDir, roBackups);
+      assert.equal(legacyRes.cleaned, false, 'Read-only custom.css migration must not falsely report cleaned=true');
+      assert.equal(legacyRes.skippedReadOnly, true, 'Read-only custom.css migration must report skippedReadOnly=true');
+      assert.equal(fs.statSync(roDir).mode & 0o777, 0o500, 'Read-only user/ mode must remain 0o500');
     } finally {
       fs.chmodSync(roDir, 0o700);
       fs.chmodSync(path.join(roDir, 'config.json'), 0o600);
+      fs.chmodSync(path.join(roDir, 'custom.css'), 0o600);
     }
-    console.log('✓ Check 5 passed: read-only user/ directories and files are never forced writable by daemon or installer.');
+
+    // Verify runInstall guards user/config.json writes against EACCES/EPERM/EROFS and skips unchanged writes
+    const runInstallSlice = extractSlice(installSrc, 'async function runInstall() {', 'function stripLegacyMarkedBlocks(', 'runInstall');
+    assert.ok(runInstallSlice.includes('if (!fs.existsSync(userConfigPath) || origUserCfgRaw !== nextCfgRaw)'), 'runInstall must skip rewriting unchanged user/config.json');
+    assert.ok(runInstallSlice.includes('if (isReadOnlyFsError(err)) {'), 'runInstall must gracefully handle EACCES/EPERM/EROFS on read-only user/ dir');
+
+    // Verify runUninstall uses --cleanup-only BEFORE rollbackArgvRemoteDebugging and NEVER mutates user/config.json
+    const runUninstallSlice = extractSlice(installSrc, 'async function runUninstall() {', 'function assertMacOS(', 'runUninstall');
+    const cleanupIdx = runUninstallSlice.indexOf("'--cleanup-only'");
+    const argvRbIdx = runUninstallSlice.indexOf('rollbackArgvRemoteDebugging(targetDir)');
+    assert.ok(cleanupIdx !== -1, 'runUninstall must invoke daemon.mjs --cleanup-only');
+    assert.ok(argvRbIdx !== -1 && cleanupIdx < argvRbIdx, 'runUninstall must run --cleanup-only BEFORE rollbackArgvRemoteDebugging');
+    assert.ok(!runUninstallSlice.includes('writePrivateFileSync(userConfigPath'), 'runUninstall must NEVER mutate or chmod user/config.json');
+    console.log('✓ Check 5 passed: read-only user/ dirs are preserved without crashing install or skipping uninstall live teardown.');
   }
 
   // =========================================================================
-  // Check 6: strict CDP origin boundary check + Runtime.bindingCalled executionContextId enforcement
+  // Check 6: strict CDP origin boundary check + Runtime.bindingCalled executionContextId & event-ordering resilience
   // =========================================================================
   {
     const daemonOriginSlice = extractSlice(daemonSrc, 'function matchAllowedOriginPrefix(', 'function isEventDiscoveryEnabled(', 'daemon isAllowedOrigin');
@@ -220,6 +290,7 @@ try {
       'https://127.0.0.1',
       'http://localhost',
       'https://localhost',
+      'http://127.0.0.1:8080/app',
       'vscode-file://',
       'plugin://swarm--'
     ];
@@ -237,22 +308,71 @@ try {
       assert.equal(ctx.isAllowedOrigin('vscode-file://vscode-app/index.html'), true, `${label} should allow vscode-file`);
       assert.equal(ctx.isAllowedOrigin('plugin://swarm--abc/index.html'), true, `${label} should allow swarm plugin`);
 
-      // Spoofed prefix origins MUST be rejected!
+      // Spoofed prefix & authority delimiter origins MUST be rejected!
       assert.equal(ctx.isAllowedOrigin('http://localhost.evil.com/index.html'), false, `${label} must reject localhost.evil.com`);
       assert.equal(ctx.isAllowedOrigin('https://127.0.0.1.evil.com/'), false, `${label} must reject 127.0.0.1.evil.com`);
       assert.equal(ctx.isAllowedOrigin('http://localhost@evil.com/'), false, `${label} must reject userinfo localhost@evil.com`);
       assert.equal(ctx.isAllowedOrigin('http://127.0.0.1:80@evil.com/'), false, `${label} must reject userinfo 127.0.0.1@evil.com`);
       assert.equal(ctx.isAllowedOrigin('vscode-file://user@evil.com/index.html'), false, `${label} must reject @ in scheme authority`);
+      assert.equal(ctx.isAllowedOrigin('vscode-file://evil\\host/index.html'), false, `${label} must reject backslash in scheme authority`);
       assert.equal(ctx.isAllowedOrigin('https://evil.com/'), false, `${label} must reject remote origin`);
+
+      // Path-scoped HTTP origin boundary check
+      const pathScopedCtx = vm.createContext({ URL });
+      vm.runInContext(`${slice}\nthis.match = matchAllowedOriginPrefix;`, pathScopedCtx);
+      assert.equal(pathScopedCtx.match('http://127.0.0.1:8080/app/view', 'http://127.0.0.1:8080/app'), true);
+      assert.equal(pathScopedCtx.match('http://127.0.0.1:8080/app-evil/view', 'http://127.0.0.1:8080/app'), false);
     }
 
-    // Static verification of fail-closed mainDefaultContextId guard on Runtime.bindingCalled
-    assert.ok(daemonSrc.includes("const ftRes = await send('Page.getFrameTree');"), 'promoteToHost must lock mainFrameId via Page.getFrameTree');
+    // Static verification: Page.getFrameTree is decoupled from `if (!pageEnabled)`, context maps cache events before getFrameTree, and Runtime.bindingCalled is fail-closed
+    const promoteSlice = extractSlice(daemonSrc, 'const promoteToHost = async () => {', 'const PENDING_RETRY_DELAYS_MS =', 'promoteToHost');
+    assert.ok(
+      promoteSlice.includes("if (!pageEnabled) {\n          pageEnabled = true;\n          await send('Page.enable');\n        }\n        if (target.type === 'page' && !frameTreeSynced) {"),
+      'Page.getFrameTree must run independently of if (!pageEnabled) so pendingProbe cold-boot path does not skip it'
+    );
+    assert.ok(daemonSrc.includes('const defaultContextsById = new Map();'));
+    assert.ok(daemonSrc.includes('const isolatedContextsById = new Map();'));
+    assert.ok(daemonSrc.includes('recomputeMainContexts();'));
     assert.ok(
       daemonSrc.includes("if (msg.method === 'Runtime.bindingCalled') {\n            const ctxId = msg.params?.executionContextId;\n            if (\n              !hostConfirmed ||\n              target.type !== 'page' ||\n              !isAllowedOrigin(currentTargetUrl) ||\n              typeof ctxId !== 'number' ||\n              mainDefaultContextId === null ||\n              ctxId !== mainDefaultContextId\n            ) {\n              return;\n            }\n          }"),
       'Runtime.bindingCalled must enforce fail-closed mainDefaultContextId & allowed origin check'
     );
-    console.log('✓ Check 6 passed: CDP origin prefix spoofing blocked and Runtime.bindingCalled locked to main-frame default executionContextId.');
+
+    // Behavioral VM simulation of CDP event ordering: Runtime.enable BEFORE Page.getFrameTree with rootFrameId !== target.id
+    const recomputeSlice = extractSlice(daemonSrc, 'let mainFrameId = target.id;', 'const send = (method, params = {}, timeoutMs = 2500) =>', 'mainContextsTracker');
+    const simCtx = vm.createContext({
+      target: { id: 'TARGET-ID-OLD' },
+      currentTargetUrl: 'http://127.0.0.1:41234/index.html',
+      isAllowedOrigin: (u) => u.startsWith('http://127.0.0.1')
+    });
+    vm.runInContext(
+      `${recomputeSlice}\n` +
+        `this.onContextCreated = (ctx) => {\n` +
+        `  const ctxFrameId = typeof ctx?.auxData?.frameId === 'string' ? ctx.auxData.frameId : '';\n` +
+        `  if (ctx.auxData?.isDefault === true && ctxFrameId) defaultContextsById.set(ctx.id, { id: ctx.id, frameId: ctxFrameId, origin: String(ctx.origin || '').trim() });\n` +
+        `  if (ctx.name === 'Electron Isolated Context' && ctx.auxData?.isDefault === false) isolatedContextsById.set(ctx.id, { id: ctx.id, frameId: ctxFrameId });\n` +
+        `  recomputeMainContexts();\n` +
+        `};\n` +
+        `this.onFrameTree = (rootId) => { mainFrameId = rootId; frameTreeSynced = true; recomputeMainContexts(); };\n` +
+        `this.onDestroyed = (id) => { defaultContextsById.delete(id); isolatedContextsById.delete(id); recomputeMainContexts(); };\n` +
+        `this.getState = () => ({ mainFrameId, mainDefaultContextId, preloadIsolatedContextId });`,
+      simCtx
+    );
+    // Step 1: Runtime.enable emits contexts BEFORE Page.getFrameTree, with swapped RenderFrameHost rootFrameId !== target.id
+    simCtx.onContextCreated({ id: 10, origin: 'http://127.0.0.1:41234', auxData: { isDefault: true, frameId: 'ROOT-FRAME-SWAPPED' } });
+    simCtx.onContextCreated({ id: 11, name: 'Electron Isolated Context', origin: '', auxData: { isDefault: false, frameId: 'ROOT-FRAME-SWAPPED' } });
+    simCtx.onContextCreated({ id: 20, origin: 'https://evil.example', auxData: { isDefault: true, frameId: 'CHILD-IFRAME' } });
+    assert.equal(simCtx.getState().mainDefaultContextId, null, 'Before Page.getFrameTree, mismatched frameId must remain null');
+    // Step 2: promoteToHost calls Page.getFrameTree -> returns swapped rootFrameId -> recompute resolves BOTH default & isolated contexts immediately
+    simCtx.onFrameTree('ROOT-FRAME-SWAPPED');
+    assert.equal(simCtx.getState().mainDefaultContextId, 10, 'After Page.getFrameTree, cached main-frame default context must resolve immediately');
+    assert.equal(simCtx.getState().preloadIsolatedContextId, 11, 'After Page.getFrameTree, cached main-frame isolated context must resolve immediately');
+    // Step 3: Destroying child iframe context must NOT affect mainDefaultContextId; destroying main context clears it
+    simCtx.onDestroyed(20);
+    assert.equal(simCtx.getState().mainDefaultContextId, 10);
+    simCtx.onDestroyed(10);
+    assert.equal(simCtx.getState().mainDefaultContextId, null);
+    console.log('✓ Check 6 passed: CDP origin boundaries, Page.getFrameTree ordering, context caching & fail-closed binding guard verified.');
   }
 
   // =========================================================================
@@ -360,13 +480,35 @@ try {
     const preAfter = fs.readFileSync(preexistingArgv, 'utf8');
     assert.ok(preAfter.includes('9222'), 'Pre-existing user remote-debugging-port must not be removed');
 
-    // Also test last-property comma cleanup
+    // Last-property comma cleanup + trailing line comment, block comment, next-line comment & modified port edge cases
     const lastPropStripped = ctx.stripRemoteDebuggingPortFromJsonc('{\n  "a": 1,\n  "remote-debugging-port": 9222\n}\n', 9222);
     assert.equal(lastPropStripped.changed, true);
     assert.deepEqual(JSON.parse(lastPropStripped.text), { a: 1 });
 
+    const lineCommentLast = ctx.stripRemoteDebuggingPortFromJsonc('{\n  "a": 1,\n  "remote-debugging-port": 9222 // trailing comment\n}\n', 9222);
+    assert.equal(lineCommentLast.changed, true, 'Last property with trailing // comment must match port 9222 (not NaN)');
+    assert.ok(lineCommentLast.text.includes('// trailing comment'), 'Trailing // comment should be preserved');
+    assert.deepEqual(JSON.parse(lineCommentLast.text.replace(/\/\/.*$/gm, '')), { a: 1 });
+
+    const blockCommentLast = ctx.stripRemoteDebuggingPortFromJsonc('{\n  "a": 1,\n  "remote-debugging-port": 9222 /* inline block */\n}\n', 9222);
+    assert.equal(blockCommentLast.changed, true, 'Last property with /* block */ comment must match port 9222');
+    assert.ok(blockCommentLast.text.includes('/* inline block */'), 'Inline block comment should be preserved');
+    assert.deepEqual(JSON.parse(blockCommentLast.text.replace(/\/\*[\s\S]*?\*\//g, '')), { a: 1 });
+
+    const nextLineCommentLast = ctx.stripRemoteDebuggingPortFromJsonc('{\n  "a": 1,\n  "remote-debugging-port": 9222\n  // keep closing note\n}\n', 9222);
+    assert.equal(nextLineCommentLast.changed, true);
+    assert.ok(nextLineCommentLast.text.includes('// keep closing note'), 'Comment on following line must be preserved');
+    assert.deepEqual(JSON.parse(nextLineCommentLast.text.replace(/\/\/.*$/gm, '')), { a: 1 });
+
+    const modWithComment = ctx.stripRemoteDebuggingPortFromJsonc('{\n  "a": 1,\n  "remote-debugging-port": 9333 // custom\n}\n', 9222);
+    assert.equal(modWithComment.changed, false);
+    assert.equal(modWithComment.reason, 'user-modified-port');
+
+    const emptyStrPort = ctx.stripRemoteDebuggingPortFromJsonc('{\n  "remote-debugging-port": ""\n}\n', 0);
+    assert.equal(emptyStrPort.changed, false, 'Empty string must never coerce to port 0');
+
     assert.ok(installSrc.includes('rollbackArgvRemoteDebugging(targetDir);'), 'runUninstall must invoke rollbackArgvRemoteDebugging');
-    console.log('✓ Check 9 passed: uninstall cleanly rolls back patch-owned argv.json remote-debugging-port entries while preserving user config.');
+    console.log('✓ Check 9 passed: uninstall cleanly rolls back patch-owned argv.json remote-debugging-port entries (incl. trailing comments) while preserving user config.');
   }
 
   console.log('\n=== All 9 Security & Lifecycle Hardening Regression Checks PASSED ===');

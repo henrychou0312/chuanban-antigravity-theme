@@ -2832,7 +2832,7 @@ function rebuildBundleIfNeeded(opts = {}) {
     },
     rawModules
   );
-  if (userCfgInvalid) {
+  if (userCfgInvalid || FORCE_CLEANUP) {
     modules.metrics = false;
     modules.quotaBar = false;
     modules.cdpAutoRelaunch = false;
@@ -2984,9 +2984,10 @@ function rebuildBundleIfNeeded(opts = {}) {
       : null;
 
   const tokenIconStyle = normalizeTokenIconStyleValue(userCfg.tokenIconStyle);
-  const quotaBarSmartRefresh = SAFE_MODE
-    ? false
-    : normalizeQuotaSmartRefreshValue(userCfg.quotaBarSmartRefresh ?? userCfg.modules?.quotaBarSmartRefresh);
+  const quotaBarSmartRefresh =
+    SAFE_MODE || FORCE_CLEANUP || userCfgInvalid
+      ? false
+      : normalizeQuotaSmartRefreshValue(userCfg.quotaBarSmartRefresh ?? userCfg.modules?.quotaBarSmartRefresh);
   activeConfig = {
     enabled,
     channel,
@@ -5238,13 +5239,19 @@ function matchAllowedOriginPrefix(urlStr, allowedEntry) {
     if (targetUrl.username || targetUrl.password) return false;
     if (targetUrl.hostname.toLowerCase() !== allowedUrl.hostname.toLowerCase()) return false;
     if (allowedUrl.port && targetUrl.port !== allowedUrl.port) return false;
+    if (allowedUrl.pathname && allowedUrl.pathname !== '/') {
+      const basePath = allowedUrl.pathname.endsWith('/') ? allowedUrl.pathname : `${allowedUrl.pathname}/`;
+      if (targetUrl.pathname !== allowedUrl.pathname && !targetUrl.pathname.startsWith(basePath)) {
+        return false;
+      }
+    }
     return true;
   }
   if (!urlStr.startsWith(entry)) return false;
   const rest = urlStr.slice(entry.length);
   const slashIdx = rest.indexOf('/');
   const authorityPart = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
-  if (authorityPart.includes('@')) return false;
+  if (/[@\\?#]/.test(authorityPart)) return false;
   return true;
 }
 
@@ -5906,11 +5913,44 @@ function attachTarget(target, endpoint) {
       let navDebounceTimer = null;
       let lastHardReloadAt = 0;
       let mainFrameId = target.id;
+      let frameTreeSynced = false;
       let mainDefaultContextId = null;
       let preloadIsolatedContextId = null;
       let preloadCmHookedContextId = null;
       let preloadCmHookInFlight = null;
+      const defaultContextsById = new Map(); // ctxId -> { id, frameId, origin }
+      const isolatedContextsById = new Map(); // ctxId -> { id, frameId }
       const cmHookAttemptsByCtx = new Map(); // ctxId -> { count, nextAllowedAt }
+
+      const isMainFrameIdMatch = (fid) =>
+        Boolean(fid) && (fid === mainFrameId || (!frameTreeSynced && fid === target.id));
+
+      const recomputeMainContexts = () => {
+        let nextDefault = null;
+        for (const entry of defaultContextsById.values()) {
+          if (!isMainFrameIdMatch(entry.frameId)) continue;
+          const originOk =
+            (entry.origin && entry.origin !== 'null' && isAllowedOrigin(entry.origin)) ||
+            (!entry.origin && isAllowedOrigin(currentTargetUrl));
+          if (originOk) {
+            nextDefault = entry.id;
+          }
+        }
+        mainDefaultContextId = nextDefault;
+
+        let nextIsolated = null;
+        for (const entry of isolatedContextsById.values()) {
+          if (!entry.frameId || isMainFrameIdMatch(entry.frameId)) {
+            nextIsolated = entry.id;
+          }
+        }
+        if (nextIsolated !== preloadIsolatedContextId) {
+          preloadIsolatedContextId = nextIsolated;
+          if (preloadIsolatedContextId !== preloadCmHookedContextId) {
+            preloadCmHookedContextId = null;
+          }
+        }
+      };
 
       const send = (method, params = {}, timeoutMs = 2500) =>
         new Promise((resolve) => {
@@ -6693,15 +6733,17 @@ function attachTarget(target, endpoint) {
         if (!pageEnabled) {
           pageEnabled = true;
           await send('Page.enable');
-          if (target.type === 'page') {
-            try {
-              const ftRes = await send('Page.getFrameTree');
-              const rootFrameId = ftRes?.result?.frameTree?.frame?.id;
-              if (typeof rootFrameId === 'string' && rootFrameId) {
-                mainFrameId = rootFrameId;
-              }
-            } catch {}
-          }
+        }
+        if (target.type === 'page' && !frameTreeSynced) {
+          try {
+            const ftRes = await send('Page.getFrameTree');
+            const rootFrameId = ftRes?.result?.frameTree?.frame?.id;
+            if (typeof rootFrameId === 'string' && rootFrameId) {
+              mainFrameId = rootFrameId;
+              frameTreeSynced = true;
+              recomputeMainContexts();
+            }
+          } catch {}
         }
         if (!runtimeEnabled) {
           runtimeEnabled = true;
@@ -6874,29 +6916,38 @@ function attachTarget(target, endpoint) {
           }
           if (msg.method === 'Runtime.executionContextCreated') {
             const ctx = msg.params?.context;
-            const ctxFrameId = ctx?.auxData?.frameId;
-            const isMainFrameStrict = Boolean(ctxFrameId) && (ctxFrameId === mainFrameId || ctxFrameId === target.id);
-            const isMainFrameCtx = !ctxFrameId || isMainFrameStrict;
-            if (ctx && ctx.auxData?.isDefault === true && isMainFrameStrict) {
-              const ctxOrigin = String(ctx.origin || '').trim();
-              if ((ctxOrigin && ctxOrigin !== 'null' && isAllowedOrigin(ctxOrigin)) || (!ctxOrigin && isAllowedOrigin(currentTargetUrl))) {
-                mainDefaultContextId = ctx.id;
+            const ctxFrameId = typeof ctx?.auxData?.frameId === 'string' ? ctx.auxData.frameId : '';
+            if (ctx && typeof ctx.id === 'number') {
+              if (ctx.auxData?.isDefault === true && ctxFrameId) {
+                defaultContextsById.set(ctx.id, {
+                  id: ctx.id,
+                  frameId: ctxFrameId,
+                  origin: String(ctx.origin || '').trim()
+                });
               }
-            }
-            if (
-              ctx &&
-              ctx.name === 'Electron Isolated Context' &&
-              ctx.auxData?.isDefault === false &&
-              isMainFrameCtx
-            ) {
-              preloadIsolatedContextId = ctx.id;
-              if (hostConfirmed && target.type === 'page' && activeConfig.enabled) {
+              if (ctx.name === 'Electron Isolated Context' && ctx.auxData?.isDefault === false) {
+                isolatedContextsById.set(ctx.id, {
+                  id: ctx.id,
+                  frameId: ctxFrameId
+                });
+              }
+              const prevIsolated = preloadIsolatedContextId;
+              recomputeMainContexts();
+              if (
+                preloadIsolatedContextId !== null &&
+                preloadIsolatedContextId !== prevIsolated &&
+                hostConfirmed &&
+                target.type === 'page' &&
+                activeConfig.enabled
+              ) {
                 void ensurePreloadContextMenuHook();
               }
             }
             return;
           }
           if (msg.method === 'Runtime.executionContextsCleared') {
+            defaultContextsById.clear();
+            isolatedContextsById.clear();
             mainDefaultContextId = null;
             preloadIsolatedContextId = null;
             preloadCmHookedContextId = null;
@@ -6907,13 +6958,12 @@ function attachTarget(target, endpoint) {
             const deadId = msg.params?.executionContextId;
             if (deadId !== undefined) {
               cmHookAttemptsByCtx.delete(deadId);
-            }
-            if (deadId === mainDefaultContextId) {
-              mainDefaultContextId = null;
-            }
-            if (deadId === preloadIsolatedContextId) {
-              preloadIsolatedContextId = null;
-              preloadCmHookedContextId = null;
+              defaultContextsById.delete(deadId);
+              isolatedContextsById.delete(deadId);
+              if (deadId === preloadCmHookedContextId) {
+                preloadCmHookedContextId = null;
+              }
+              recomputeMainContexts();
             }
             return;
           }
@@ -7140,16 +7190,21 @@ function attachTarget(target, endpoint) {
           }
           if (
             msg.method === 'Page.frameNavigated' &&
-            (!msg.params?.frame?.parentId || msg.params.frame.id === mainFrameId || msg.params.frame.id === target.id) &&
+            (!msg.params?.frame?.parentId || isMainFrameIdMatch(msg.params.frame.id)) &&
             msg.params?.frame?.url
           ) {
             if (msg.params.frame.id) {
               mainFrameId = msg.params.frame.id;
+              frameTreeSynced = true;
             }
             currentTargetUrl = String(msg.params.frame.url);
             hasExplicitSubscription = false;
             if (!isAllowedOrigin(currentTargetUrl)) {
+              defaultContextsById.clear();
+              isolatedContextsById.clear();
               mainDefaultContextId = null;
+              preloadIsolatedContextId = null;
+              preloadCmHookedContextId = null;
               if (attachedTargets.get(target.id)?.ws === ws) {
                 attachedTargets.delete(target.id);
                 targetThemeModes.delete(target.id);
@@ -7161,13 +7216,14 @@ function attachTarget(target, endpoint) {
               } catch {}
               return;
             }
+            recomputeMainContexts();
           }
           if (
             msg.method === 'Page.frameNavigated' ||
             msg.method === 'Page.loadEventFired' ||
             msg.method === 'Page.domContentEventFired'
           ) {
-            if (!msg.params?.frame || !msg.params.frame.parentId || msg.params.frame.id === target.id) {
+            if (!msg.params?.frame || !msg.params.frame.parentId || isMainFrameIdMatch(msg.params.frame.id)) {
               if (pendingProbe && !hostConfirmed && !nonHostSettled) {
                 void recheckPendingHost();
                 return;

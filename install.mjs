@@ -660,13 +660,19 @@ function matchAllowedOriginPrefix(urlStr, allowedEntry) {
     if (targetUrl.username || targetUrl.password) return false;
     if (targetUrl.hostname.toLowerCase() !== allowedUrl.hostname.toLowerCase()) return false;
     if (allowedUrl.port && targetUrl.port !== allowedUrl.port) return false;
+    if (allowedUrl.pathname && allowedUrl.pathname !== '/') {
+      const basePath = allowedUrl.pathname.endsWith('/') ? allowedUrl.pathname : `${allowedUrl.pathname}/`;
+      if (targetUrl.pathname !== allowedUrl.pathname && !targetUrl.pathname.startsWith(basePath)) {
+        return false;
+      }
+    }
     return true;
   }
   if (!urlStr.startsWith(entry)) return false;
   const rest = urlStr.slice(entry.length);
   const slashIdx = rest.indexOf('/');
   const authorityPart = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
-  if (authorityPart.includes('@')) return false;
+  if (/[@\\?#]/.test(authorityPart)) return false;
   return true;
 }
 
@@ -1406,15 +1412,19 @@ function buildDoctorI18nSection(targetDir, integrity, live, isCustomSandboxTarge
     const cfgPath = path.join(targetDir, 'user', 'config.json');
     if (fs.existsSync(cfgPath)) {
       const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, ''));
-      if (cfg && typeof cfg === 'object') {
+      if (cfg && typeof cfg === 'object' && !Array.isArray(cfg)) {
         if (cfg.enabled === false) patchEnabled = false;
         if (cfg.modules && cfg.modules.i18n === false) i18nModuleEnabled = false;
         if (typeof cfg.installedLocale === 'string' && cfg.installedLocale.trim()) {
           installedLocale = cfg.installedLocale.trim();
         }
+      } else {
+        patchEnabled = false;
       }
     }
-  } catch {}
+  } catch {
+    patchEnabled = false;
+  }
 
   const isEnglishEdition = installedDictCount === 0 || installedLocale === 'none';
   const enabledInConfig = Boolean(patchEnabled && i18nModuleEnabled && !isEnglishEdition);
@@ -1888,6 +1898,84 @@ function recordArgvRemoteDebuggingChanges(targetDir, entries) {
   });
 }
 
+function isReadOnlyFsError(err) {
+  const code = err && err.code;
+  return code === 'EACCES' || code === 'EPERM' || code === 'EROFS';
+}
+
+function installStatePath(targetDir) {
+  if (!targetDir) return null;
+  return path.join(targetDir, '.cache', 'install-state.json');
+}
+
+function readInstallState(targetDir) {
+  const stateFile = installStatePath(targetDir);
+  if (!stateFile || !fs.existsSync(stateFile)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeInstallState(targetDir, stateObj) {
+  const stateFile = installStatePath(targetDir);
+  if (!stateFile || !stateObj || typeof stateObj !== 'object') return false;
+  try {
+    fs.mkdirSync(path.dirname(stateFile), { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(path.dirname(stateFile), 0o700);
+    } catch {}
+    writePrivateFileSync(stateFile, JSON.stringify(stateObj, null, 2) + '\n', 'utf8', 0o600);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function stripJsoncComments(text) {
+  const s = String(text || '');
+  let out = '';
+  let i = 0;
+  const n = s.length;
+  while (i < n) {
+    const ch = s[i];
+    if (ch === '"') {
+      out += ch;
+      i++;
+      while (i < n) {
+        out += s[i];
+        if (s[i] === '\\' && i + 1 < n) {
+          out += s[i + 1];
+          i += 2;
+          continue;
+        }
+        if (s[i] === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === '/' && s[i + 1] === '/') {
+      i += 2;
+      while (i < n && s[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && s[i + 1] === '*') {
+      i += 2;
+      while (i + 1 < n && !(s[i] === '*' && s[i + 1] === '/')) i++;
+      i = i + 1 < n ? i + 2 : n;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 function stripRemoteDebuggingPortFromJsonc(raw, expectedPort) {
   const len = raw.length;
   let i = 0;
@@ -1907,7 +1995,7 @@ function stripRemoteDebuggingPortFromJsonc(raw, expectedPort) {
       } else if (raw[k] === '/' && raw[k + 1] === '*') {
         k += 2;
         while (k + 1 < len && !(raw[k] === '*' && raw[k + 1] === '/')) k++;
-        k += 2;
+        k = k + 1 < len ? k + 2 : len;
       } else {
         break;
       }
@@ -1929,7 +2017,7 @@ function stripRemoteDebuggingPortFromJsonc(raw, expectedPort) {
     if (ch === '/' && raw[i + 1] === '*') {
       i += 2;
       while (i + 1 < len && !(raw[i] === '*' && raw[i + 1] === '/')) i++;
-      i += 2;
+      i = i + 1 < len ? i + 2 : len;
       continue;
     }
     if (ch === '{') {
@@ -1972,9 +2060,14 @@ function stripRemoteDebuggingPortFromJsonc(raw, expectedPort) {
       if (raw[afterKey] === ':') {
         const valStart = skipWsAndComments(afterKey + 1);
         let v = valStart;
+        let lastTokenEnd = valStart;
         let vDepth = 0;
         while (v < len) {
           const vc = raw[v];
+          if (/\s/.test(vc)) {
+            v++;
+            continue;
+          }
           if (vc === '"') {
             v++;
             while (v < len) {
@@ -1988,6 +2081,7 @@ function stripRemoteDebuggingPortFromJsonc(raw, expectedPort) {
               }
               v++;
             }
+            lastTokenEnd = v;
             continue;
           }
           if (vc === '/' && raw[v + 1] === '/') {
@@ -1998,25 +2092,27 @@ function stripRemoteDebuggingPortFromJsonc(raw, expectedPort) {
           if (vc === '/' && raw[v + 1] === '*') {
             v += 2;
             while (v + 1 < len && !(raw[v] === '*' && raw[v + 1] === '/')) v++;
-            v += 2;
+            v = v + 1 < len ? v + 2 : len;
             continue;
           }
           if (vc === '{' || vc === '[') {
             vDepth++;
             v++;
+            lastTokenEnd = v;
             continue;
           }
           if (vc === '}' || vc === ']') {
             if (vDepth === 0) break;
             vDepth--;
             v++;
+            lastTokenEnd = v;
             continue;
           }
           if (vc === ',' && vDepth === 0) break;
           v++;
+          lastTokenEnd = v;
         }
-        let valEnd = v;
-        while (valEnd > valStart && /\s/.test(raw[valEnd - 1])) valEnd--;
+        const valEnd = lastTokenEnd;
         const afterVal = skipWsAndComments(v);
         const commaIdx = raw[afterVal] === ',' ? afterVal : -1;
         topProps.push({
@@ -2037,7 +2133,8 @@ function stripRemoteDebuggingPortFromJsonc(raw, expectedPort) {
   const targetIdx = topProps.findIndex((p) => p.key === 'remote-debugging-port');
   if (targetIdx === -1) return { changed: false, remainingProps: topProps.length, text: raw };
   const prop = topProps[targetIdx];
-  const parsedPort = Number(prop.valText);
+  const cleanValText = stripJsoncComments(prop.valText).trim();
+  const parsedPort = /^-?\d+$/.test(cleanValText) ? Number(cleanValText) : NaN;
   if (expectedPort !== undefined && expectedPort !== null && (!Number.isFinite(parsedPort) || parsedPort !== Number(expectedPort))) {
     return { changed: false, remainingProps: topProps.length, text: raw, reason: 'user-modified-port' };
   }
@@ -2045,12 +2142,14 @@ function stripRemoteDebuggingPortFromJsonc(raw, expectedPort) {
   let cutStart = prop.keyStart;
   while (cutStart > 0 && (raw[cutStart - 1] === ' ' || raw[cutStart - 1] === '\t')) cutStart--;
   let cutEnd = prop.commaIdx !== -1 ? prop.commaIdx + 1 : prop.valEnd;
-  if (raw[cutEnd] === '\r' && raw[cutEnd + 1] === '\n') cutEnd += 2;
-  else if (raw[cutEnd] === '\n') cutEnd += 1;
+  let scanEnd = cutEnd;
+  while (scanEnd < len && (raw[scanEnd] === ' ' || raw[scanEnd] === '\t')) scanEnd++;
+  if (raw[scanEnd] === '\r' && raw[scanEnd + 1] === '\n') cutEnd = scanEnd + 2;
+  else if (raw[scanEnd] === '\n') cutEnd = scanEnd + 1;
 
   let nextText = raw.slice(0, cutStart) + raw.slice(cutEnd);
   // If we removed the last property and the previous property still had a trailing comma, remove that trailing comma
-  if (prop.commaIdx === -1 && targetIdx > 0) {
+  if (targetIdx === topProps.length - 1 && targetIdx > 0) {
     const prevProp = topProps[targetIdx - 1];
     if (prevProp.commaIdx !== -1 && prevProp.commaIdx < cutStart) {
       nextText = nextText.slice(0, prevProp.commaIdx) + nextText.slice(prevProp.commaIdx + 1);
@@ -2488,7 +2587,7 @@ function hasInstalledLaunchAgent() {
   );
 }
 
-function registerSystemService(wrapperDaemon, targetDir) {
+function registerSystemService(wrapperDaemon, targetDir, { reenableIfDisabled = false } = {}) {
   const serviceNodeExec = resolveStableNodeExecPath();
   const target = resolveDarwinLaunchAgentTarget();
   fs.mkdirSync(target.launchAgentsDir, { recursive: true });
@@ -2542,13 +2641,19 @@ function registerSystemService(wrapperDaemon, targetDir) {
     } catch {}
   }
 
+  if (reenableIfDisabled && process.platform === 'darwin') {
+    try {
+      spawnSync('launchctl', ['enable', target.domainTarget], { stdio: 'ignore', timeout: 5000 });
+    } catch {}
+  }
+
   let finalState = { running: false, pid: null, spawnFailed: false, lastExitCode: null, needsLwcrUpdate: false, rebootstrapped: false };
   try {
     finalState = ensureDarwinLaunchAgentRunning({
       uid: target.uid,
       label,
       plistPath: activePlist,
-      forceRebootstrap: plistChanged
+      forceRebootstrap: plistChanged || reenableIfDisabled
     });
   } catch {}
   const runningNow = Boolean(finalState.running);
@@ -2624,8 +2729,20 @@ async function runInstall() {
   const targetPrev = path.join(targetDir, 'core.prev');
   const backupsDir = path.join(targetDir, 'backups');
   const targetUser = path.join(targetDir, 'user');
-  const wasAlreadyInstalled = fs.existsSync(targetCore);
 
+  // 在复制文件或部署宿主插件前采集“是否在役安装”信号：
+  // 仅凭 targetDir/core 存在会误伤「直接 clone 到默认安装目录的首次安装」与「uninstall 后的重装」，
+  // 因此以 .cache/install-state.json（uninstall 自动清理）与宿主既有已部署痕迹共同判定在役态。
+  const priorInstallState = !isCustomSandboxTarget ? readInstallState(targetDir) : null;
+  const priorHostMarkerExists = !isCustomSandboxTarget && Boolean(readHostConfigMarker(targetDir));
+  const priorHostThemePluginPresent =
+    !isCustomSandboxTarget &&
+    fs.existsSync(path.join(resolveHostPluginsDir(), 'chuanban-antigravity-themes', 'plugin.json'));
+  const isActiveInstall = Boolean(
+    priorInstallState?.active === true || priorHostMarkerExists || priorHostThemePluginPresent
+  );
+
+  const warnings = [];
   let backupCreated = null;
   let userBackupCreated = null;
   if (!isSameTargetPath(__dirname, targetDir)) {
@@ -2672,12 +2789,24 @@ async function runInstall() {
       copyDirRecursive(targetUser, stampedUserBackupDir);
       userBackupCreated = stampedUserBackupDir;
     }
-    fs.mkdirSync(targetUser, { recursive: true, mode: 0o700 });
+    if (!fs.existsSync(targetUser)) {
+      fs.mkdirSync(targetUser, { recursive: true, mode: 0o700 });
+    }
     for (const item of USER_TEMPLATE_FILES) {
       const s = path.join(srcUser, item);
       const d = path.join(targetUser, item);
       if (fs.existsSync(s) && (!fs.existsSync(d) || syncUser)) {
-        fs.copyFileSync(s, d);
+        try {
+          fs.copyFileSync(s, d);
+        } catch (err) {
+          if (isReadOnlyFsError(err)) {
+            const msg = `user/ directory or ${item} is read-only; skipped copying template ${item} and continued install.`;
+            console.warn(`[Install] Warning: ${msg}`);
+            warnings.push(msg);
+          } else {
+            throw err;
+          }
+        }
       }
     }
 
@@ -2690,14 +2819,20 @@ async function runInstall() {
 
   // 安全迁移清理内置配额卡之前在 user/custom.css 中遗留的本补丁试验块（仅匹配精确标记，先备份再剥离，100% 保留用户自写样式）
   const legacyQuotaUserCleanup = migrateLegacyChuanbanQuotaUserBlocks(targetUser, backupsDir);
+  if (legacyQuotaUserCleanup?.warning) {
+    console.warn(`[Install] Warning: ${legacyQuotaUserCleanup.warning}`);
+    warnings.push(legacyQuotaUserCleanup.warning);
+  }
 
   // 更新 user/config.json（仅在显式传入 CLI 参数或首次初始化时更新对应字段，保留用户自定义）
   const userConfigPath = path.join(targetUser, 'config.json');
   let currentCfg = {};
+  let origUserCfgRaw = null;
   let canWriteUserCfg = true;
   if (fs.existsSync(userConfigPath)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(userConfigPath, 'utf8').replace(/^\uFEFF/, ''));
+      origUserCfgRaw = fs.readFileSync(userConfigPath, 'utf8');
+      const parsed = JSON.parse(origUserCfgRaw.replace(/^\uFEFF/, ''));
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         currentCfg = parsed;
       } else {
@@ -2708,6 +2843,22 @@ async function runInstall() {
       console.warn('[Install] Warning: existing user/config.json is invalid JSON; leaving it untouched and disabling auto-relaunch/host-config mutation.');
     }
   }
+
+  const launchAgentTarget = !isCustomSandboxTarget ? resolveDarwinLaunchAgentTarget() : null;
+  const launchAgentPresent = !isCustomSandboxTarget && hasInstalledLaunchAgent();
+  const priorServiceModeManual =
+    currentCfg.serviceMode === 'manual' || priorInstallState?.serviceMode === 'manual';
+  const launchAgentRemovedOnUpgrade = isActiveInstall && !launchAgentPresent;
+  const launchAgentDisabledInLaunchd =
+    !isCustomSandboxTarget &&
+    Boolean(launchAgentTarget?.label) &&
+    isDarwinLaunchAgentExplicitlyDisabled(launchAgentTarget.label);
+  const preserveNoService =
+    !isCustomSandboxTarget &&
+    !noService &&
+    !explicitEnableService &&
+    (priorServiceModeManual || launchAgentRemovedOnUpgrade || launchAgentDisabledInLaunchd);
+
   if (!canWriteUserCfg) {
     currentCfg = {
       enabled: false,
@@ -2752,6 +2903,8 @@ async function runInstall() {
     if (noService) {
       currentCfg.serviceMode = 'manual';
     } else if (explicitEnableService) {
+      currentCfg.serviceMode = 'launchagent';
+    } else if (!isCustomSandboxTarget && !preserveNoService && !hasFlag('--skip-service-restart')) {
       currentCfg.serviceMode = 'launchagent';
     }
     currentCfg.installedLocale = 'zh-CN';
@@ -2800,9 +2953,25 @@ async function runInstall() {
         }
       }
     }
-    const tmpCfgPath = `${userConfigPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    writePrivateFileSync(tmpCfgPath, JSON.stringify(currentCfg, null, 2) + '\n', 'utf8', 0o600);
-    fs.renameSync(tmpCfgPath, userConfigPath);
+    const nextCfgRaw = JSON.stringify(currentCfg, null, 2) + '\n';
+    if (!fs.existsSync(userConfigPath) || origUserCfgRaw !== nextCfgRaw) {
+      const tmpCfgPath = `${userConfigPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        writePrivateFileSync(tmpCfgPath, nextCfgRaw, 'utf8', 0o600);
+        fs.renameSync(tmpCfgPath, userConfigPath);
+      } catch (err) {
+        try {
+          if (fs.existsSync(tmpCfgPath)) fs.unlinkSync(tmpCfgPath);
+        } catch {}
+        if (isReadOnlyFsError(err)) {
+          const msg = 'user/ directory or config.json is read-only; skipped persisting config.json updates and continued install.';
+          console.warn(`[Install] Warning: ${msg}`);
+          warnings.push(msg);
+        } else {
+          throw err;
+        }
+      }
+    }
   }
 
   const officialPluginsStatus = syncBundledOfficialPlugins(__dirname, targetDir, {
@@ -2821,11 +2990,12 @@ async function runInstall() {
   let argvStatus = { skipped: true, reason: 'custom-target-dir' };
   let launcherStatus = { skipped: true, reason: 'custom-target-dir' };
   let serviceInfo = { skipped: true, reason: 'custom-target-dir' };
-  let preserveNoService = false;
 
   if (!isCustomSandboxTarget) {
     // 自动检查并修补 ~/.antigravity/argv.json (兼容 1.x) 与 macOS 单图标模式 / 可选启动器 (2.33.0+)
-    argvStatus = ensureArgvRemoteDebugging(currentCfg.channel, targetDir);
+    argvStatus = canWriteUserCfg
+      ? ensureArgvRemoteDebugging(currentCfg.channel, targetDir)
+      : { skipped: true, reason: 'invalid-user-config' };
     launcherStatus = ensureCdpLaunchers(currentCfg.channel, { withLauncher: hasFlag('--with-launcher') });
 
     // 创建兼容包装脚本 ~/.gemini/antigravity/scripts/antigravity-font-daemon.mjs
@@ -2842,17 +3012,6 @@ async function runInstall() {
       'utf8',
       0o700
     );
-
-    const priorServiceModeManual = currentCfg.serviceMode === 'manual';
-    const launchAgentTarget = resolveDarwinLaunchAgentTarget();
-    const launchAgentPresent = hasInstalledLaunchAgent();
-    const launchAgentRemovedOnUpgrade = wasAlreadyInstalled && !launchAgentPresent;
-    const launchAgentDisabledInLaunchd =
-      launchAgentPresent && isDarwinLaunchAgentExplicitlyDisabled(launchAgentTarget.label);
-    preserveNoService =
-      !noService &&
-      !explicitEnableService &&
-      (priorServiceModeManual || launchAgentRemovedOnUpgrade || launchAgentDisabledInLaunchd);
 
     if (noService) {
       // 无常驻服务模式：卸载已有 LaunchAgent 并停止旧常驻守护进程，按需手动运行
@@ -2882,8 +3041,16 @@ async function runInstall() {
       serviceInfo = { skipped: true, reason: 'skip-service-restart' };
     } else {
       // 注册/更新 macOS LaunchAgent 自启服务
-      serviceInfo = registerSystemService(wrapperDaemon, targetDir);
+      serviceInfo = registerSystemService(wrapperDaemon, targetDir, {
+        reenableIfDisabled: explicitEnableService
+      });
     }
+
+    writeInstallState(targetDir, {
+      active: true,
+      serviceMode: noService || preserveNoService ? 'manual' : 'launchagent',
+      installedAt: new Date().toISOString()
+    });
 
     // 立即执行一次 --once 同步注入
     spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', realDaemon, '--once'], {
@@ -2978,7 +3145,6 @@ async function runInstall() {
   }
 
   const fontsReport = buildFontReport(postEnv);
-  const warnings = [];
   if (!isCustomSandboxTarget && serviceInfo && typeof serviceInfo === 'object' && serviceInfo.serviceWarning) {
     warnings.push(serviceInfo.serviceWarning);
   }
@@ -3100,8 +3266,20 @@ function migrateLegacyChuanbanQuotaUserBlocks(targetUserDir, backupsDir) {
       writePrivateFileSync(path.join(backupDir, item.filename), item.orig, 'utf8', 0o600);
     }
     const tmpPath = `${item.filePath}.tmp.${process.pid}.${Date.now()}`;
-    writePrivateFileSync(tmpPath, item.next, 'utf8', 0o600);
-    fs.renameSync(tmpPath, item.filePath);
+    try {
+      writePrivateFileSync(tmpPath, item.next, 'utf8', 0o600);
+      fs.renameSync(tmpPath, item.filePath);
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {}
+      if (isReadOnlyFsError(err)) {
+        result.skippedReadOnly = true;
+        result.warning = `user/ directory or ${item.filename} is read-only; skipped on-disk legacy quota block cleanup (daemon still filters legacy blocks in memory).`;
+        continue;
+      }
+      throw err;
+    }
     result.files.push({
       file: item.filename,
       removedBlocks: item.removedBlocks,
@@ -3110,7 +3288,7 @@ function migrateLegacyChuanbanQuotaUserBlocks(targetUserDir, backupsDir) {
     });
   }
 
-  result.cleaned = true;
+  result.cleaned = result.files.length > 0;
   result.backupDir = backupDir;
   return result;
 }
@@ -3824,7 +4002,7 @@ async function runRollback() {
     if (!skipServiceRestart && hasInstalledLaunchAgent()) {
       try {
         const target = resolveDarwinLaunchAgentTarget();
-        let manualMode = false;
+        let manualMode = readInstallState(targetDir)?.serviceMode === 'manual';
         try {
           const ucfgPath = path.join(targetDir, 'user', 'config.json');
           if (fs.existsSync(ucfgPath)) {
@@ -3832,7 +4010,7 @@ async function runRollback() {
             if (ucfg && ucfg.serviceMode === 'manual') manualMode = true;
           }
         } catch {}
-        const disabledInLaunchd = target.exists && isDarwinLaunchAgentExplicitlyDisabled(target.label);
+        const disabledInLaunchd = isDarwinLaunchAgentExplicitlyDisabled(target.label);
         if (!manualMode && !disabledInLaunchd) {
           if (target.exists) {
             ensureDarwinLaunchAgentRunning({
@@ -4437,12 +4615,10 @@ async function runInstallFonts() {
 }
 
 async function runUninstall() {
-  const home = os.homedir();
   const defaultTarget = resolveGlobalInstallDir();
   const targetDir = path.resolve(getArg('--target-dir', resolveDefaultTargetDir()));
   const isCustomSandboxTarget =
     hasFlag('--target-dir') && !isSameTargetPath(targetDir, defaultTarget) && !hasFlag('--register-service');
-  const userConfigPath = path.join(targetDir, 'user', 'config.json');
   const realDaemon = path.join(targetDir, 'core', 'daemon.mjs');
 
   if (isCustomSandboxTarget) {
@@ -4454,9 +4630,21 @@ async function runUninstall() {
     return;
   }
 
-  // 1. 先移除 macOS LaunchAgent 开机自启服务（防止 KeepAlive 自动拉起），再彻底终止残留后台守护进程，消除与 --once 还原注入的并发竞态
+  // 1. 先移除 macOS LaunchAgent 开机自启服务（防止 KeepAlive 自动拉起），再彻底终止残留后台守护进程，消除与 --cleanup-only 还原注入的并发竞态
   removeSystemService();
   stopRunningDaemonProcesses();
+
+  // 2. 在回滚 argv.json 调试端口与移除 .cache/ 前，直接以 --cleanup-only 向打开窗口发送禁用还原载荷（无需触碰 user/config.json，兼容只读 user/ 目录与损坏配置）
+  if (fs.existsSync(realDaemon)) {
+    try {
+      spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', realDaemon, '--cleanup-only'], {
+        stdio: 'ignore',
+        timeout: 12000
+      });
+    } catch {}
+  }
+
+  // 3. 移除启动器、托管官方插件，回滚由补丁开启的宿主配额指示器与 argv.json 调试端口，并清空 .cache/（含 install-state.json 活跃安装标记）
   removeCdpLaunchers();
   removeBundledOfficialPlugins();
   rollbackHostContextUsageIndicatorDefault(targetDir);
@@ -4465,20 +4653,6 @@ async function runUninstall() {
     const cacheDir = path.join(targetDir, '.cache');
     if (fs.existsSync(cacheDir)) fs.rmSync(cacheDir, { recursive: true, force: true });
   } catch {}
-
-  // 2. 在无后台守护进程干扰的纯净状态下，向打开的窗口发送一次禁用还原载荷，即时卸载样式并恢复英文原貌
-  if (fs.existsSync(userConfigPath) && fs.existsSync(realDaemon)) {
-    try {
-      const origRaw = fs.readFileSync(userConfigPath, 'utf8');
-      const cfg = JSON.parse(origRaw.replace(/^\uFEFF/, ''));
-      cfg.enabled = false;
-      writePrivateFileSync(userConfigPath, JSON.stringify(cfg, null, 2) + '\n', 'utf8', 0o600);
-      spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', realDaemon, '--once'], {
-        stdio: 'ignore'
-      });
-      writePrivateFileSync(userConfigPath, origRaw, 'utf8', 0o600);
-    } catch {}
-  }
   console.log('[Uninstall] Stopped daemon, removed LaunchAgent, CDP launchers, patch-added argv debug ports & bundled official plugins, and unloaded live styles. User config in ~/.gemini/antigravity/theme-patch/user/ is preserved.');
 }
 
