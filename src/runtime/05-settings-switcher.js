@@ -1606,12 +1606,12 @@
       }
     };
 
-    const normalizeTokenIconStyle = (v) =>
-      String(v ?? '')
-        .trim()
-        .toLowerCase() === 'color'
+    const normalizeTokenIconStyle = (v) => {
+      const s = String(v ?? '').trim().toLowerCase();
+      return s === 'color' || s === 'colorful' || s === 'colour' || s === 'original' || s === '彩色' || s === '原色'
         ? 'color'
         : 'monochrome';
+    };
     window.__ag_token_icon_style = normalizeTokenIconStyle(boot.tokenIconStyle ?? boot.config?.tokenIconStyle);
     try {
       document.documentElement?.setAttribute('data-ag-token-icon', window.__ag_token_icon_style);
