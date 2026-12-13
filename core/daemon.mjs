@@ -60,22 +60,39 @@ const CLI_CHANNEL = getArg('--channel', null);
 let DatabaseSync = null;
 let sqliteLoadState = 'idle'; // 'idle' | 'loaded' | 'unsupported'
 
+function readUserConfigStrict(filePath) {
+  if (!fs.existsSync(filePath)) {
+    return { status: 'missing', data: {} };
+  }
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { status: 'ok', data: parsed };
+    }
+    return { status: 'invalid', data: {}, error: 'root value is not a JSON object' };
+  } catch (err) {
+    return { status: 'invalid', data: {}, error: String(err?.message || err) };
+  }
+}
+
 function shouldEnableSqliteForCurrentConfig() {
   if (FORCE_CLEANUP) return false;
   if (SAFE_MODE) return true;
-  try {
-    const rawBootCfg = JSON.parse(fs.readFileSync(path.join(USER_DIR, 'config.json'), 'utf8').replace(/^\uFEFF/, ''));
-    if (rawBootCfg?.enabled === false) return false;
-    const bootMods = Object.assign({}, rawBootCfg?.features || {}, rawBootCfg?.modules || {});
-    const metricsDisabled =
-      bootMods.metrics === false || (bootMods.metrics === undefined && bootMods.metricsCapsule === false);
-    const smartQuotaOn =
-      bootMods.quotaBar === true &&
-      normalizeQuotaSmartRefreshValue(rawBootCfg?.quotaBarSmartRefresh ?? bootMods.quotaBarSmartRefresh);
-    if (metricsDisabled && !smartQuotaOn) {
-      return false;
-    }
-  } catch {}
+  const cfgState = readUserConfigStrict(path.join(USER_DIR, 'config.json'));
+  if (cfgState.status === 'invalid') return false;
+  if (cfgState.status === 'missing') return true;
+  const rawBootCfg = cfgState.data;
+  if (rawBootCfg?.enabled === false) return false;
+  const bootMods = Object.assign({}, rawBootCfg?.features || {}, rawBootCfg?.modules || {});
+  const metricsDisabled =
+    bootMods.metrics === false || (bootMods.metrics === undefined && bootMods.metricsCapsule === false);
+  const smartQuotaOn =
+    bootMods.quotaBar === true &&
+    normalizeQuotaSmartRefreshValue(rawBootCfg?.quotaBarSmartRefresh ?? bootMods.quotaBarSmartRefresh);
+  if (metricsDisabled && !smartQuotaOn) {
+    return false;
+  }
   return true;
 }
 
@@ -415,6 +432,22 @@ function broadcastPresetToTargets(kind, normalizedVal, excludeTargetId = null) {
 
 let cfgWriteSeq = 0;
 
+function ensurePrivateDirRespectingReadOnly(dirPath) {
+  if (!fs.existsSync(dirPath)) {
+    fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(dirPath, 0o700);
+    } catch {}
+    return;
+  }
+  try {
+    const curMode = fs.statSync(dirPath).mode & 0o777;
+    if ((curMode & 0o077) !== 0 && (curMode & 0o200) !== 0) {
+      fs.chmodSync(dirPath, curMode & 0o700);
+    }
+  } catch {}
+}
+
 function writePrivateUserConfigAtomicSync(tmpPath, targetPath, content) {
   writePrivateFileSync(tmpPath, content, 'utf8', 0o600);
   fs.renameSync(tmpPath, targetPath);
@@ -426,10 +459,7 @@ function persistDarkPresetToUserConfig(rawDarkPreset) {
   const cfgPath = path.join(USER_DIR, 'config.json');
   const tmpPath = `${cfgPath}.tmp-${process.pid}-dp-${++cfgWriteSeq}`;
   try {
-    fs.mkdirSync(USER_DIR, { recursive: true, mode: 0o700 });
-    try {
-      fs.chmodSync(USER_DIR, 0o700);
-    } catch {}
+    ensurePrivateDirRespectingReadOnly(USER_DIR);
     let currentObj = {};
     if (fs.existsSync(cfgPath)) {
       let parsed = null;
@@ -493,10 +523,7 @@ function persistLightPresetToUserConfig(rawLightPreset) {
   const cfgPath = path.join(USER_DIR, 'config.json');
   const tmpPath = `${cfgPath}.tmp-${process.pid}-lp-${++cfgWriteSeq}`;
   try {
-    fs.mkdirSync(USER_DIR, { recursive: true, mode: 0o700 });
-    try {
-      fs.chmodSync(USER_DIR, 0o700);
-    } catch {}
+    ensurePrivateDirRespectingReadOnly(USER_DIR);
     let currentObj = {};
     if (fs.existsSync(cfgPath)) {
       let parsed = null;
@@ -599,10 +626,7 @@ function persistUiLangToUserConfig(rawUiLang, skipNewDocSync = false) {
   const cfgPath = path.join(USER_DIR, 'config.json');
   const tmpPath = `${cfgPath}.tmp-${process.pid}-ul-${++cfgWriteSeq}`;
   try {
-    fs.mkdirSync(USER_DIR, { recursive: true, mode: 0o700 });
-    try {
-      fs.chmodSync(USER_DIR, 0o700);
-    } catch {}
+    ensurePrivateDirRespectingReadOnly(USER_DIR);
     let currentObj = {};
     if (fs.existsSync(cfgPath)) {
       let parsed = null;
@@ -696,10 +720,7 @@ function persistMetricsOfficialBtnEnabledToUserConfig(rawEnabled, skipNewDocSync
   const cfgPath = path.join(USER_DIR, 'config.json');
   const tmpPath = `${cfgPath}.tmp-${process.pid}-mob-${++cfgWriteSeq}`;
   try {
-    fs.mkdirSync(USER_DIR, { recursive: true, mode: 0o700 });
-    try {
-      fs.chmodSync(USER_DIR, 0o700);
-    } catch {}
+    ensurePrivateDirRespectingReadOnly(USER_DIR);
     let currentObj = {};
     if (fs.existsSync(cfgPath)) {
       let parsed = null;
@@ -815,10 +836,7 @@ function persistQuotaBarEnabledToUserConfig(rawEnabled, skipNewDocSync = false) 
   const cfgPath = path.join(USER_DIR, 'config.json');
   const tmpPath = `${cfgPath}.tmp-${process.pid}-qb-${++cfgWriteSeq}`;
   try {
-    fs.mkdirSync(USER_DIR, { recursive: true, mode: 0o700 });
-    try {
-      fs.chmodSync(USER_DIR, 0o700);
-    } catch {}
+    ensurePrivateDirRespectingReadOnly(USER_DIR);
     let currentObj = {};
     if (fs.existsSync(cfgPath)) {
       let parsed = null;
@@ -971,7 +989,7 @@ function persistQuotaSmartRefreshToUserConfig(rawEnabled, skipNewDocSync = false
 
 function normalizeTokenIconStyleValue(rawVal) {
   const s = String(rawVal ?? '').trim().toLowerCase();
-  if (s === 'color' || s === 'colorful' || s === 'colour' || s === '彩色') {
+  if (s === 'color' || s === 'colorful' || s === 'colour' || s === 'original' || s === '彩色' || s === '原色') {
     return 'color';
   }
   return 'monochrome';
@@ -1005,10 +1023,7 @@ function persistTokenIconStyleToUserConfig(rawStyle, skipNewDocSync = false) {
   const cfgPath = path.join(USER_DIR, 'config.json');
   const tmpPath = `${cfgPath}.tmp-${process.pid}-ti-${++cfgWriteSeq}`;
   try {
-    fs.mkdirSync(USER_DIR, { recursive: true, mode: 0o700 });
-    try {
-      fs.chmodSync(USER_DIR, 0o700);
-    } catch {}
+    ensurePrivateDirRespectingReadOnly(USER_DIR);
     let currentObj = {};
     if (fs.existsSync(cfgPath)) {
       let parsed = null;
@@ -2497,10 +2512,7 @@ function saveExternalEditorsDiskCache(state) {
   if (!state || !state.platform) return;
   const tmpPath = `${EXTERNAL_EDITORS_CACHE_FILE}.tmp-${process.pid}`;
   try {
-    fs.mkdirSync(CACHE_DIR, { recursive: true, mode: 0o700 });
-    try {
-      fs.chmodSync(CACHE_DIR, 0o700);
-    } catch {}
+    ensurePrivateDirRespectingReadOnly(CACHE_DIR);
     const payload = {
       version: 1,
       platform: state.platform,
@@ -2746,8 +2758,21 @@ function rebuildBundleIfNeeded(opts = {}) {
   coreIntegrityOk = true;
   lastIntegrityErrKey = '';
 
-  const userCfg = SAFE_MODE ? {} : readJsonSafe(path.join(USER_DIR, 'config.json'), {});
-  const enabled = FORCE_CLEANUP ? false : SAFE_MODE ? true : userCfg.enabled !== false;
+  const userCfgState = SAFE_MODE ? { status: 'missing', data: {} } : readUserConfigStrict(path.join(USER_DIR, 'config.json'));
+  const userCfgInvalid = !SAFE_MODE && userCfgState.status === 'invalid';
+  if (userCfgInvalid) {
+    const errKey = String(userCfgState.error || 'invalid_json');
+    if (rebuildBundleIfNeeded._lastInvalidCfgKey !== errKey) {
+      rebuildBundleIfNeeded._lastInvalidCfgKey = errKey;
+      const msg = `[Daemon] WARNING: user/config.json failed to parse (${errKey}); entering fail-safe mode (enabled=false, metrics=false, cdpAutoRelaunch=false, quotaBar=false) until repaired.`;
+      console.warn(msg);
+      logDaemonEvent(msg);
+    }
+  } else {
+    rebuildBundleIfNeeded._lastInvalidCfgKey = null;
+  }
+  const userCfg = userCfgState.data;
+  const enabled = FORCE_CLEANUP || userCfgInvalid ? false : SAFE_MODE ? true : userCfg.enabled !== false;
   const channel = CLI_CHANNEL || userCfg.channel || 'auto';
   const preset = SAFE_MODE && activeConfig ? activeConfig.preset : normalizeLightPresetValue(userCfg.preset);
   const darkPreset =
@@ -2807,6 +2832,11 @@ function rebuildBundleIfNeeded(opts = {}) {
     },
     rawModules
   );
+  if (userCfgInvalid) {
+    modules.metrics = false;
+    modules.quotaBar = false;
+    modules.cdpAutoRelaunch = false;
+  }
   modules.metricsOfficialBtn = normalizeMetricsOfficialBtnEnabledValue(modules.metricsOfficialBtn);
   if (SAFE_MODE && activeConfig?.modules) {
     if (typeof activeConfig.modules.i18n === 'boolean') modules.i18n = activeConfig.modules.i18n;
@@ -5191,9 +5221,36 @@ async function fetchTargets(port) {
   return res.targets;
 }
 
+function matchAllowedOriginPrefix(urlStr, allowedEntry) {
+  if (!urlStr || typeof urlStr !== 'string' || !allowedEntry || typeof allowedEntry !== 'string') return false;
+  const entry = allowedEntry.trim();
+  if (!entry) return false;
+  if (/^https?:\/\//i.test(entry)) {
+    let targetUrl;
+    let allowedUrl;
+    try {
+      targetUrl = new URL(urlStr);
+      allowedUrl = new URL(entry);
+    } catch {
+      return false;
+    }
+    if (targetUrl.protocol !== allowedUrl.protocol) return false;
+    if (targetUrl.username || targetUrl.password) return false;
+    if (targetUrl.hostname.toLowerCase() !== allowedUrl.hostname.toLowerCase()) return false;
+    if (allowedUrl.port && targetUrl.port !== allowedUrl.port) return false;
+    return true;
+  }
+  if (!urlStr.startsWith(entry)) return false;
+  const rest = urlStr.slice(entry.length);
+  const slashIdx = rest.indexOf('/');
+  const authorityPart = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+  if (authorityPart.includes('@')) return false;
+  return true;
+}
+
 function isAllowedOrigin(urlStr) {
   if (!urlStr || typeof urlStr !== 'string') return false;
-  return activeConfig.allowedOrigins.some((prefix) => urlStr.startsWith(prefix));
+  return activeConfig.allowedOrigins.some((prefix) => matchAllowedOriginPrefix(urlStr, prefix));
 }
 
 function isEventDiscoveryEnabled() {
@@ -5848,6 +5905,8 @@ function attachTarget(target, endpoint) {
       let initialAttachDone = false;
       let navDebounceTimer = null;
       let lastHardReloadAt = 0;
+      let mainFrameId = target.id;
+      let mainDefaultContextId = null;
       let preloadIsolatedContextId = null;
       let preloadCmHookedContextId = null;
       let preloadCmHookInFlight = null;
@@ -6410,11 +6469,12 @@ function attachTarget(target, endpoint) {
             } catch {}
             return;
           }
+          const expectedPatchVersion = activeConfig.enabled ? cachedPatchVersion : `${cachedPatchVersion}-disabled`;
           if (isExemptInternalTarget({ type: target.type, url: currentTargetUrl })) {
             const checkRes = await send('Runtime.evaluate', {
               expression:
                 '({ ok: window.__ag_patch_version === ' +
-                JSON.stringify(cachedPatchVersion) +
+                JSON.stringify(expectedPatchVersion) +
                 ' && (' +
                 JSON.stringify(!activeConfig.enabled) +
                 ' || (window.__ag_body_ready === true && !!document.getElementById("ag-custom-fonts"))), mode: ' +
@@ -6488,7 +6548,7 @@ function attachTarget(target, endpoint) {
           }
           const checkRes = await send('Runtime.evaluate', {
             expression: `({
-              injected: window.__ag_patch_version === ${JSON.stringify(cachedPatchVersion)} && (${JSON.stringify(!activeConfig.enabled)} || (window.__ag_body_ready === true && !!document.getElementById("ag-custom-fonts"))),
+              injected: window.__ag_patch_version === ${JSON.stringify(expectedPatchVersion)} && (${JSON.stringify(!activeConfig.enabled)} || (window.__ag_body_ready === true && !!document.getElementById("ag-custom-fonts"))),
               skipNonHost: window.__ag_skip_non_host === true,
               kind: ${HOST_PROBE_EXPRESSION},
               mode: window.__ag_resolved_theme_mode || null,
@@ -6633,6 +6693,15 @@ function attachTarget(target, endpoint) {
         if (!pageEnabled) {
           pageEnabled = true;
           await send('Page.enable');
+          if (target.type === 'page') {
+            try {
+              const ftRes = await send('Page.getFrameTree');
+              const rootFrameId = ftRes?.result?.frameTree?.frame?.id;
+              if (typeof rootFrameId === 'string' && rootFrameId) {
+                mainFrameId = rootFrameId;
+              }
+            } catch {}
+          }
         }
         if (!runtimeEnabled) {
           runtimeEnabled = true;
@@ -6805,11 +6874,20 @@ function attachTarget(target, endpoint) {
           }
           if (msg.method === 'Runtime.executionContextCreated') {
             const ctx = msg.params?.context;
+            const ctxFrameId = ctx?.auxData?.frameId;
+            const isMainFrameStrict = Boolean(ctxFrameId) && (ctxFrameId === mainFrameId || ctxFrameId === target.id);
+            const isMainFrameCtx = !ctxFrameId || isMainFrameStrict;
+            if (ctx && ctx.auxData?.isDefault === true && isMainFrameStrict) {
+              const ctxOrigin = String(ctx.origin || '').trim();
+              if ((ctxOrigin && ctxOrigin !== 'null' && isAllowedOrigin(ctxOrigin)) || (!ctxOrigin && isAllowedOrigin(currentTargetUrl))) {
+                mainDefaultContextId = ctx.id;
+              }
+            }
             if (
               ctx &&
               ctx.name === 'Electron Isolated Context' &&
               ctx.auxData?.isDefault === false &&
-              (!ctx.auxData.frameId || ctx.auxData.frameId === target.id)
+              isMainFrameCtx
             ) {
               preloadIsolatedContextId = ctx.id;
               if (hostConfirmed && target.type === 'page' && activeConfig.enabled) {
@@ -6819,6 +6897,7 @@ function attachTarget(target, endpoint) {
             return;
           }
           if (msg.method === 'Runtime.executionContextsCleared') {
+            mainDefaultContextId = null;
             preloadIsolatedContextId = null;
             preloadCmHookedContextId = null;
             cmHookAttemptsByCtx.clear();
@@ -6829,11 +6908,27 @@ function attachTarget(target, endpoint) {
             if (deadId !== undefined) {
               cmHookAttemptsByCtx.delete(deadId);
             }
+            if (deadId === mainDefaultContextId) {
+              mainDefaultContextId = null;
+            }
             if (deadId === preloadIsolatedContextId) {
               preloadIsolatedContextId = null;
               preloadCmHookedContextId = null;
             }
             return;
+          }
+          if (msg.method === 'Runtime.bindingCalled') {
+            const ctxId = msg.params?.executionContextId;
+            if (
+              !hostConfirmed ||
+              target.type !== 'page' ||
+              !isAllowedOrigin(currentTargetUrl) ||
+              typeof ctxId !== 'number' ||
+              mainDefaultContextId === null ||
+              ctxId !== mainDefaultContextId
+            ) {
+              return;
+            }
           }
           if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agRequestMetrics') {
             if (!hostConfirmed) return;
@@ -7045,11 +7140,27 @@ function attachTarget(target, endpoint) {
           }
           if (
             msg.method === 'Page.frameNavigated' &&
-            (!msg.params?.frame?.parentId || msg.params.frame.id === target.id) &&
+            (!msg.params?.frame?.parentId || msg.params.frame.id === mainFrameId || msg.params.frame.id === target.id) &&
             msg.params?.frame?.url
           ) {
+            if (msg.params.frame.id) {
+              mainFrameId = msg.params.frame.id;
+            }
             currentTargetUrl = String(msg.params.frame.url);
             hasExplicitSubscription = false;
+            if (!isAllowedOrigin(currentTargetUrl)) {
+              mainDefaultContextId = null;
+              if (attachedTargets.get(target.id)?.ws === ws) {
+                attachedTargets.delete(target.id);
+                targetThemeModes.delete(target.id);
+                targetDarkPresets.delete(target.id);
+                targetLightPresets.delete(target.id);
+              }
+              try {
+                ws.close();
+              } catch {}
+              return;
+            }
           }
           if (
             msg.method === 'Page.frameNavigated' ||
