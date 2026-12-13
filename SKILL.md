@@ -1,14 +1,14 @@
 ---
 name: chuanban-antigravity-theme-patch
-description: 船板的 Antigravity 2.0 macOS 专属精简低内存主题、字体与汉化补丁（v6.3.10 · 全面对齐 macOS 版 Antigravity 2.39.0+ / 2.38.x / 2.37.x / 2.36.x / 2.35.x / 2.34.0+ 与 macOS Insiders 1.0.20261208+ 三层同源架构：8 套皮肤 SSoT 18 槽官方令牌与双态 bridge/yield 零静态色表注入 + 构建期预编译 Blink 哈希分桶 CSS 与按模块动态裁剪低内存优化 [默认主窗载荷 -31.9%、Swarm 子帧 -49.7%、守护稳态堆 -64.5%、V8 闭包与 Sidecar 空闲 2min 自动释放] + 外观底部独立「插件设置」绿框分区 [Token 统计单色/原色图标、底栏配额按钮显隐、默认关闭且零注入的纯官方 CLI 侧栏配额卡片] + 零 CDP 官方原生双入口 Token 统计 Sidecar UI Plugin [实时昼夜与预设主题联动 #71、/pane AUX_PANE + /global SIDEBAR + `token-analytics` 独立浏览器模式、All/App/Stable/Insiders/CLI 多端、`step_type=23` 压缩计价、免修饰键多日期并集筛选、2026-12-01 Gemini 4 官方费率、按需手动调用官方 `agy usage --json` CLI 与 /btw 快照去重] + 输入框底栏融合指标胶囊 + macOS LaunchAgent LWCR / `78: EX_CONFIG` 自动自愈 #79 与 M1+M2 自动接管状态机 + `2.39+` / Insiders 漂移修复、`/` 斜杠命令双行折行 #74、飘雪豁免/PDF 零卡顿/三层流光暂停/原生右键复制修复 + 2,438 条零冲突词典 + Electron 原生右键菜单 REV=3 跨隔离世界零 GC 汉化 + 仿 Claude 紧凑右键浮窗卡片及安全浏览器/外部 IDE 桥接）。采用「tokens/ 同源令牌 + plugins/ 官方原生双插件 + core/ 只读内核（运行时 SHA-256 强校验）+ user/ 永不覆盖改装层 + install.mjs CLI」，支持 Agent 一键部署、2.5 秒热重载定制与 --safe-mode 沙箱排障。当用户提到“安装船板 Antigravity 主题”、“升级/修复 Antigravity 汉化与字体”、“定制 Antigravity 界面样式或汉化词条”时触发。
+description: 船板的 Antigravity 2.0 macOS 专属精简低内存主题、字体与汉化补丁（v6.3.16 · 全面对齐 macOS 版 Antigravity 2.40.0+ / 2.39.x / 2.38.x / 2.37.x / 2.36.x / 2.35.x / 2.34.0+ 与 macOS Insiders 1.0.20261208+ 三层同源架构：8 套皮肤 SSoT 18 槽官方令牌与双态 bridge/yield 零静态色表注入 + 零 `:has()` / 零主题位置伪类与 O(1) 分层 PDF 预览隔离 [#84/#86] + 构建期预编译 Blink 哈希分桶 CSS 与按模块动态裁剪低内存优化 + 外观底部独立「插件设置」绿框分区 [Token 统计单色/原色图标、底栏配额按钮显隐、默认关闭且零注入的流式官方 CLI 侧栏配额卡片（支持 90s 冷启动水合与默认关闭的 `quotaBarSmartRefresh` 按消耗智能刷新）] + 零 CDP 官方原生双入口 Token 统计 Sidecar UI Plugin [实时昼夜与预设主题联动 #71、空闲 2min 自动释放内存、/pane AUX_PANE + /global SIDEBAR + `token-analytics` 独立浏览器模式、All/App/Stable/Insiders/CLI 多端、`step_type=23` 压缩计价、免修饰键多日期并集筛选、2026-12-01 Gemini 4 官方费率、流式 `spawn` 官方 `agy usage --json` CLI 与 /btw 快照去重] + 输入框底栏融合指标胶囊 + macOS LaunchAgent LWCR / `78: EX_CONFIG` 自动自愈 #79、`doctor` 独立 `i18n` 体检段与 M1+M2 自动接管状态机 + `2.40.0` 右键菜单无损透传与 4,391 条零冲突精校词典 [#89/#94，9 类 React 分段权限按钮零 DOM 改写无损翻译 + 控件短词守卫 + Electron 原生右键 REV=3 + Swarm 零闪烁护盾] + 仿 Claude 紧凑右键浮窗卡片及安全浏览器/外部 IDE 桥接）。采用「tokens/ 同源令牌 + plugins/ 官方原生双插件 + core/ 只读内核（运行时 SHA-256 强校验）+ user/ 永不覆盖改装层 + install.mjs CLI」，支持 Agent 一键部署、2.5 秒热重载定制与 --safe-mode 沙箱排障。当用户提到“安装船板 Antigravity 主题”、“升级/修复 Antigravity 汉化与字体”、“定制 Antigravity 界面样式或汉化词条”时触发。
 ---
 
-# 船板的 Antigravity 主题、字体与汉化补丁（v6.3.10 · macOS 专属精简低内存版 · AI Agent 部署与改装契约）
+# 船板的 Antigravity 主题、字体与汉化补丁（v6.3.16 · macOS 专属精简低内存版 · AI Agent 部署与改装契约）
 
 > **核心摘要（致执行端 AI Agent）**：
-> - **功能边界**：仅支持 **macOS（`darwin`）**，纯运行时本地回环 CDP 轻量注入 + 官方原生双插件协同（不改 `.asar`、不破系统签名、零第三方 npm 依赖、零后台联网自更新，统一走 `git pull && node install.mjs install`），适配 Google Antigravity **`2.39.0+` / `2.38.x` / `2.37.x` / `2.36.x` / `2.35.x` / `2.34.0+`** 及 macOS Insiders `1.0.20261208+`：
->   - **三层同源 SSoT、构建期预编译低内存注入、七段式主题与「插件设置」绿框分区**：8 套皮肤（5 浅 + 3 深，覆盖 41 个历史别名）统一收敛至 `tokens/themes/*.json`（18 槽官方 `seeds` + 18 槽 `syntax` + `2560×1792` 草墨石砚 WebP 壁纸），由 `scripts/build.mjs` + `scripts/lib-css-optimize.mjs` 在**构建期完成 Blink 哈希分桶预编译与无损压缩**，产出官方主题插件 `plugins/chuanban-antigravity-themes/` 与紧凑 `core/{theme.css,runtime.js,i18n.json}`；守护进程按模块开关动态裁剪载荷（默认关闭 `quotaBar` 时零注入且支持外观实时开启热重注；Swarm 子 `iframe` 按需懒构建并裁掉组件 CSS 与 5 个非子帧 JS 模块，空闲时自动释放），渲染进程挂载 `<style>` 后立即清空 `boot.cssText` / `boot.customCss` / `boot.i18nDict` 并懒构建 i18n 二级索引；默认启用 **`"morandi"`**，外观面板提供七段式主题、独立**「跟随系统 / Follow System」**开关、独立 **`[ EN | 中文 ]`** 二元语言切换，并在底部新增**「插件设置 / Plugin Settings」绿框分组**（收纳 Token 统计单色/原色图标开关 #76、底栏官方配额按钮开关 `modules.metricsOfficialBtn` 与默认关闭的侧栏官方 CLI 配额卡片开关 `modules.quotaBar`）；
->   - **四层排版、融合底栏胶囊、合规 CLI 侧栏配额卡片、实时主题联动 Token Sidecar、LaunchAgent LWCR 自愈与 `2,438` 条零冲突汉化**：UI 西文直连官方 `Google Sans Flex` 可变字体 × 中文 `AgSarasaUI` 更纱黑体字重桥接（`native` 原版档补齐 `Google Sans Code` + `PingFang SC`）；内置 6 样式表冷热分片与 `modules.perfShield: true` 护盾；内置 **`2,438` 条**零冲突汉化（含 `/` 斜杠命令 #74、Project/SSH #78、`2.39+` / Insiders 14 条新词条与 4 项新增动态文本 `data-testid` 隔离、Electron 原生右键菜单 `REV=3`、Swarm 1.5s 轮询零闪烁护盾）、**仿 Claude 紧凑右键浮窗卡片**（复制代码优先原生 `execCommand('copy')` #65）与 macOS 无 Shell 安全浏览器/外部 IDE 桥接；底栏为紧凑融合胶囊（`{tok/s} · {已用}/{上限} [○]` + `已压/Cmp` + 无干扰绿阶数字 + 上下文三段拆解条 + 点击直达官方原生配额弹窗，`modules.metricsOfficialBtn` 可独立开关，关闭 `modules.metrics` 时跳过加载 `node:sqlite`）；左下角**侧栏实时配额卡片**（`modules.quotaBar: false` 默认关闭且零注入）纯由守护进程经无 Shell `execFile` 按需调用官方公开 `agy usage --json` CLI；零 CDP 纯只读官方原生插件 **`plugins/chuanban-token-analytics/`** 支持宿主昼夜与预设切换实时主题联动（#71）与空闲 `120s` 自动内存回收；`install` / `rollback` / `doctor` 内置 macOS LaunchAgent LWCR / `78: EX_CONFIG` 自动自愈与健康检测（#79）。
+> - **功能边界**：仅支持 **macOS（`darwin`）**，纯运行时本地回环 CDP 轻量注入 + 官方原生双插件协同（不改 `.asar`、不破系统签名、零第三方 npm 依赖、零后台联网自更新，统一走 `git pull && node install.mjs install`），适配 Google Antigravity **`2.40.0+` / `2.39.x` / `2.38.x` / `2.37.x` / `2.36.x` / `2.35.x` / `2.34.0+`** 及 macOS Insiders `1.0.20261208+`：
+>   - **三层同源 SSoT、零 `:has()` / O(1) PDF 隔离、构建期预编译低内存注入与「插件设置」绿框分区**：8 套皮肤（5 浅 + 3 深，覆盖 41 个历史别名）统一收敛至 `tokens/themes/*.json`（18 槽官方 `seeds` + 18 槽 `syntax` + `2560×1792` 草墨石砚 WebP 壁纸），由 `scripts/build.mjs` + `scripts/lib-css-optimize.mjs` 在**构建期完成 Blink 哈希分桶预编译、无损压缩及零 `:has()` / 零主题 `:nth-*/:empty` 硬门禁校验**，产出官方主题插件 `plugins/chuanban-antigravity-themes/` 与紧凑 `core/{theme.css,runtime.js,i18n.json}`；前端通过双层 `WeakMap` + `pdfSentinelObs` 实现 O(1) PDF 预览子树隔离（#84 / #86）；守护进程按模块开关动态裁剪载荷（默认关闭 `quotaBar` 时零注入且支持外观实时开启热重注；Swarm 子 `iframe` 按需懒构建并裁掉组件 CSS 与 5 个非子帧 JS 模块，空闲时自动释放），渲染进程挂载 `<style>` 后立即清空 `boot.cssText` / `boot.customCss` / `boot.i18nDict` 并懒构建 i18n 二级索引；默认启用 **`"morandi"`**，外观面板提供七段式主题、独立**「跟随系统 / Follow System」**开关、独立 **`[ EN | 中文 ]`** 二元语言切换，并在底部新增**「插件设置 / Plugin Settings」绿框分组**（收纳 Token 统计单色/原色图标开关 #76、底栏官方配额按钮开关 `modules.metricsOfficialBtn`、默认关闭的侧栏官方 CLI 配额卡片开关 `modules.quotaBar` 与默认关闭的 `quotaBarSmartRefresh` 按消耗自动刷新开关）；
+>   - **四层排版、融合底栏胶囊、流式 CLI 侧栏配额卡片、实时主题联动 Token Sidecar、LaunchAgent LWCR 自愈与 `4,391` 条零冲突汉化**：UI 西文直连官方 `Google Sans Flex` 可变字体 × 中文 `AgSarasaUI` 更纱黑体字重桥接（`native` 原版档补齐 `Google Sans Code` + `PingFang SC`）；内置 6 样式表冷热分片与 `modules.perfShield: true` 护盾；内置 **`4,391` 条**零冲突精校词典（含 `2.40.0` 新增词条、Issue #89 全部 9 类 React 分段权限按钮 `#text + <strong> + #text` 零 DOM 改写无损翻译与还原、控件作用域短词守卫 `CONTROL_SCOPED_SHORT_WORDS`、`sidebar-agent-row-provisioning-status` 免翻隔离、Electron 原生右键菜单 `REV=3`、Swarm 1.5s 轮询零闪烁护盾）、**仿 Claude 紧凑右键浮窗卡片**（`2.40.0` `Shift+右键` 与 13 项 `PASS_THROUGH_SEL` 无损透传原生菜单）与 macOS 无 Shell 安全浏览器/外部 IDE 桥接；底栏为紧凑融合胶囊（`{tok/s} · {已用}/{上限} [○]` + `已压/Cmp` + 无干扰绿阶数字 + 上下文三段拆解条 + 点击直达官方原生配额弹窗，`modules.metricsOfficialBtn` 可独立开关，关闭 `modules.metrics` 且未开启 `quotaBarSmartRefresh` 时跳过加载 `node:sqlite`）；左下角**侧栏实时配额卡片**（`modules.quotaBar: false` 默认关闭且零注入）纯由守护进程经无 Shell 流式 `spawn` + `StringDecoder` + `AGY_CLI_DISABLE_AUTO_UPDATE=true` + 单实例 drain guard 调用官方公开 `agy usage --json` CLI（开启后支持 `90s` 会话冷启动水合与默认关闭的 `quotaBarSmartRefresh` 按消耗智能刷新）；零 CDP 纯只读官方原生插件 **`plugins/chuanban-token-analytics/`** 支持宿主昼夜与预设切换实时主题联动（#71）与空闲 `120s` 自动内存回收；`install` / `rollback` / `doctor` 内置 macOS LaunchAgent LWCR / `78: EX_CONFIG` 自动自愈（#79）与独立 `i18n` 状态诊断段。
 > - **真注入肉眼验真三特征（防 `2.33.0+` 原生 `Google Sans Flex` 视觉假象）**：
 >   1. 对话正文在 `MO` / `Absolutely！` / `暖纸深色` / `深色` 下为 `Anthropic Serif` 衬线体，在 `🌱 草墨石砚` / `🌲 幽林深色` 下为现代无衬线配草木绿点缀（`A` 原版配色恢复原生外观）；
 >   2. 主输入框为单层合并边框（`MO` 下为 `2px` 烟岚石青 `#A3B5BA → #3D6470`，`Absolutely！` 下为 `2px` 暖橙火漆 `#DFAC98 → #A64229`，`草墨石砚` 下为 `1px` 细磨森草绿 `#CBD4CB → #386B4B`）；
@@ -33,7 +33,7 @@ description: 船板的 Antigravity 2.0 macOS 专属精简低内存主题、字�
      - **飞书端主题整体落地页（图文介绍与指引）**：<https://www.feishu.cn/wiki/EQyqwJEqmi1LH3k11tzcmkMHnYd>
    - **首选一键自动下载与安装**：`install.mjs` 内置 macOS 多镜像自动回退下载器（优先走 **Cloudflare R2** `https://img.chuanban.cc/fonts/chuanban-suite/`，更纱黑体自动按 **Cloudflare R2 → 上游 GitHub Release (`fonts-sarasa-v1.0.43`) → Google Drive** 顺序切换；遇到 Google Drive 配额超限 HTML 页立即熔断切源并强制校验二进制魔数与 **SHA-256**，采用 `curl` → Node `22+` `fetch` 回退与 `unzip`/`ditto` 自动解压且跳过 zip 符号链接），直接运行 **`node install.mjs install-fonts --auto-download`**（如需指定优先源可加 `--mirror cloudflare-r2|github-release|google-drive` 或 `--mirror-order <csv>`；如需完整 `791 MB` `Sarasa-SuperTTC.ttc` 可追加 `--super-ttc`）即可自动补齐全部缺失字体。
    - **海外及其他手动下载镜像**：若需从海外镜像浏览器下载，可从 **[Cloudflare R2 直链 (`Windows-Sarasa-Split-SC-TTF-v1.0.43.zip`)](https://img.chuanban.cc/fonts/chuanban-suite/Windows-Sarasa-Split-SC-TTF-v1.0.43.zip)**、**[上游 GitHub Release 镜像 (`fonts-sarasa-v1.0.43`)](https://github.com/Anarcadia/chuanban-antigravity-theme-patch/releases/tag/fonts-sarasa-v1.0.43)** 或 [Google Drive 共享目录](https://drive.google.com/drive/folders/1NX92SgVUqtSjWg6bt6sIJXy-cn7J_boC) 获取；无需手动解压即可运行 `node install.mjs install-fonts --from "<下载目录或.zip路径>"`（缺少更纱黑体亦可执行 `brew install --cask font-sarasa-gothic`）。
-2. **GitHub 代码仓库**：<https://github.com/henrychou0312/chuanban-antigravity-theme>（基于上游 <https://github.com/Anarcadia/chuanban-antigravity-theme-patch> 精简为 macOS 专属低内存安全加固版，同步至 `v6.3.10`）
+2. **GitHub 代码仓库**：<https://github.com/henrychou0312/chuanban-antigravity-theme>（基于上游 <https://github.com/Anarcadia/chuanban-antigravity-theme-patch> 精简为 macOS 专属低内存安全加固版，同步至 `v6.3.16`）
 3. **飞书主题整体落地页（国内免代理）**：<https://www.feishu.cn/wiki/EQyqwJEqmi1LH3k11tzcmkMHnYd>（嵌套字体下载子页：<https://www.feishu.cn/wiki/V2lbwB8ykiLLXrkzY41cXjQ1nXc>）
 4. **Notion 引导页（上游参考）**：<https://chuanban.notion.site/chuanban-antigravity-theme-patch-db7c5846f37546be9481cd791aed0554>
 
@@ -51,9 +51,9 @@ description: 船板的 Antigravity 2.0 macOS 专属精简低内存主题、字�
 
 > **多版本环境提示**：若用户电脑装有 `nvm` / `fnm` / `volta` / Homebrew Node，请优先选用 **`Node.js >= 22.13.0`** 执行 `node install.mjs install`（安装器通过 `resolveStableNodeExecPath()` 自动将 Homebrew `Cellar` 版本路径与 `fnm` 别名还原为稳定持久软链写入 LaunchAgent，并内置 LWCR / `78: EX_CONFIG` 自动自愈，避免 `brew upgrade node` 后签名哈希陈旧导致守护失效）。
 
-| 运行时版本 | 三层 SSoT 七段式主题 + 跟随系统 / 四层字体 / `2.39.0+` 适配 | 2,438 条汉化 + 原生/浮窗右键菜单 + `[ EN \| 中文 ]` 零重刷切换 | LaunchAgent LWCR 自愈 + M1/M2 接管 | SQLite 融合指标胶囊 & 零 CDP 原生「Token 统计」Sidecar (`node:sqlite`) |
+| 运行时版本 | 三层 SSoT 七段式主题 + 跟随系统 / 四层字体 / `2.40.0+` 适配 | 4,391 条汉化 + 原生/浮窗右键菜单 + `[ EN \| 中文 ]` 零重刷切换 | LaunchAgent LWCR 自愈 + M1/M2 接管 | SQLite 融合指标胶囊 & 零 CDP 原生「Token 统计」Sidecar (`node:sqlite`) |
 | :--- | :---: | :---: | :---: | :---: |
-| **Node.js `>= 22.13.0`**（推荐） | ✅ 全量启用 | ✅ 全量启用 | ✅ 全量启用 | ✅ **按需启用**（融合圆环胶囊 + 实时主题联动多端看板与按需 `agy usage --json`；`metrics: false` 时跳过加载 `node:sqlite`） |
+| **Node.js `>= 22.13.0`**（推荐） | ✅ 全量启用 | ✅ 全量启用 | ✅ 全量启用 | ✅ **按需启用**（融合圆环胶囊 + 实时主题联动多端看板与流式 `agy usage --json`；`metrics: false` 且未开启 `quotaBarSmartRefresh` 时跳过加载 `node:sqlite`） |
 | **Node.js `22.0.0 ~ 22.12.x`** | ✅ 全量启用 | ✅ 全量启用 | ✅ 全量启用 | ⚠️ 自动优雅关闭（后台零报错） |
 | **Node.js `< 22.0.0`** | ❌ `install.mjs` 拦截提示 | ❌ 需升级至 Node 22+ | — | — |
 
@@ -66,24 +66,24 @@ description: 船板的 Antigravity 2.0 macOS 专属精简低内存主题、字�
 ```text
 chuanban-antigravity-theme/
 ├── LICENSE                         # MIT 开源许可协议
-├── install.mjs                     # macOS 生命周期 CLI（install / relaunch / token-analytics / download-fonts / install-fonts / doctor / verify / rollback / uninstall / build-manifest；内置 LaunchAgent LWCR 自愈、pre-flight .app 预检与 legacy custom.css 安全备份清理）
+├── install.mjs                     # macOS 生命周期 CLI（install / relaunch / token-analytics / download-fonts / install-fonts / doctor / verify / rollback / uninstall / build-manifest；内置 LaunchAgent LWCR 自愈、doctor 独立 i18n 体检段、pre-flight .app 预检与 legacy custom.css 安全备份清理）
 ├── SKILL.md                        # 面向 AI Agent 的部署与二次改装契约（本文件）
 ├── README.md                       # 面向用户的项目说明与快速上手指南
 ├── CHANGELOG.md                    # 版本演进记录
 ├── tokens/                         # 【Layer 1 单一事实源】8 套皮肤 18 seeds + 18 syntax JSON、插件元数据与 2560×1792 草墨石砚 WebP 壁纸
 ├── plugins/                        # 【官方原生插件包】install 自动安全同步至 ~/.gemini/config/plugins/（0700/0600，uninstall 时自动清理）
 │   ├── chuanban-antigravity-themes/# Layer 1：8 套合规 PluginThemeItem 官方主题插件（由 scripts/build.mjs 自动生成）
-│   └── chuanban-token-analytics/   # Layer 2：零 CDP 官方原生双入口 Token 统计 Sidecar UI Plugin（实时昼夜与预设主题联动 #71、空闲 120s 内存缓存自动释放、/pane AUX_PANE + /global SIDEBAR + --standalone --open、多彩/单色图标、All/App/Stable/Insiders/CLI、step_type=23 压缩计价、0700/0600 持久化索引、免修饰键多日期并集筛选、2026-12-01 Gemini 4 费率、按需手动官方 `agy usage --json` CLI 与 /btw 去重）
-├── src/                            # 【Layer 3 模块化源码】styles/00..05-*.css、runtime/00..09-*.js（含合规 CLI 驱动的 08b-sidebar-quota.js）、i18n/base-zh-CN.json 与自动生成的 chuanban-themes-bundle.json
-├── scripts/                        # 统一构建与校验管线（build.mjs / lib-css-optimize.mjs / build-official-theme-plugin.mjs / verify-*.mjs）
+│   └── chuanban-token-analytics/   # Layer 2：零 CDP 官方原生双入口 Token 统计 Sidecar UI Plugin（实时昼夜与预设主题联动 #71、空闲 120s 内存缓存自动释放、/pane AUX_PANE + /global SIDEBAR + --standalone --open、多彩/单色图标、All/App/Stable/Insiders/CLI、step_type=23 压缩计价、0700/0600 持久化索引、免修饰键多日期并集筛选、2026-12-01 Gemini 4 费率、无 Shell 流式 spawn + StringDecoder + AGY_CLI_DISABLE_AUTO_UPDATE=true 官方 `agy usage --json` CLI 与 /btw 去重）
+├── src/                            # 【Layer 3 模块化源码】styles/00..05-*.css（零 :has()）、runtime/00..09-*.js（含合规 CLI 驱动的 08b-sidebar-quota.js）、i18n/base-zh-CN.json 与自动生成的 chuanban-themes-bundle.json
+├── scripts/                        # 统一构建与校验管线（build.mjs [含零 :has() 与主题零 :nth-*/:empty 永久门禁] / lib-css-optimize.mjs / build-official-theme-plugin.mjs / 14 项 verify-*.mjs）
 ├── core/                           # 【只读内核】由 scripts/build.mjs 编译产出，随版本升级原子替换，Agent 严禁直接篡改
-│   ├── manifest.json               # 版本号（6.3.10）、平台声明（darwin）、minInsidersBuild（20261101000000）、bundledPlugins、资源地址与 core/* 四件套 SHA-256 校验清单
-│   ├── daemon.mjs                  # macOS Node CDP 守护进程（运行时 core/manifest.json SHA-256 强校验、按模块开关裁剪 quotaBar/metrics/contextMenu 与按需懒构建/释放 Swarm iframe 载荷、条件加载 node:sqlite 与空闲会话缓存清空、宿主独占指纹门禁、Electron Isolated Context 原生右键菜单 REV=3 汉化钩子、macOS 实盘外部 IDE 探测与 0600 磁盘缓存、无 Shell execFile 安全浏览器/外部 IDE/官方 `agy usage --json` CLI 桥接、user/custom.css 旧配额块内存热过滤、Browser 级 CDP 事件发现与 SingletonLock 零子进程空闲短路、M2 非拉黑 WAL 增量暂缓 + 自适应 35s~120s 接管窗口 + 双通道独立接力、融合胶囊与上下文三段拆解 SQLite 增量同步、Swarm 子帧同步与 2.5s 热重载感知）
-│   ├── runtime.js                  # 浏览器端紧凑注入引擎（由 src/runtime/*.js 压缩编译：宿主指纹门禁与 0ms 防闪白、01-theme-bridge.js 双态 bridge↔yield 18 槽变量注入 + body[data-ag-has-chat-wallpaper="1"] 零 :has() PDF 防卡顿 + 强对比度与三层 WCV 浏览器开孔自动退让、02-stylesheets.js 挂载后即刻释放 boot.cssText/customCss、04-preset-state.js Sidecar 实时主题推送与晚挂载握手、七段式外观主题 + 独立「跟随系统」+ `[ EN | 中文 ]` 二元语言零重刷切换 + 底部绿框「插件设置」分组、六样式表冷热分片与 <1ms 原版旁路、`/` 斜杠命令双行折行、modules.perfShield 渲染护盾、07-i18n-engine.js 懒构建二级索引与 Diff/PDF/动态文本隔离、Electron 原生右键菜单 REV=3、仿 Claude 紧凑右键浮窗与原生 execCommand('copy')、底栏融合胶囊与可选侧栏官方 CLI 配额卡片；零 user/custom.js、零私有配额 RPC 与零 Amark 桥接）
-│   ├── theme.css                   # 构建期预编译 Blink 哈希分桶 + 无损压缩纯语义变量样式表（由 src/styles/*.css 经 scripts/lib-css-optimize.mjs 编译产出）
-│   └── i18n.json                   # 2,438 条零冲突紧凑 JSON 基准词典（挂载至 Object.create(null)，含构建期大小写唯一性硬门禁）
+│   ├── manifest.json               # 版本号（6.3.16）、平台声明（darwin）、minInsidersBuild（20261101000000）、bundledPlugins、资源地址与 core/* 四件套 SHA-256 校验清单
+│   ├── daemon.mjs                  # macOS Node CDP 守护进程（运行时 core/manifest.json SHA-256 强校验、按模块开关裁剪 quotaBar/metrics/contextMenu 与按需懒构建/释放 Swarm iframe 载荷、条件懒加载 node:sqlite [兼容 quotaBarSmartRefresh] 与空闲会话缓存清空、宿主独占指纹门禁、Electron Isolated Context 原生右键菜单 REV=3 汉化钩子、macOS 实盘外部 IDE 探测与 0600 磁盘缓存、无 Shell execFile 浏览器/外部 IDE 桥接、无 Shell 流式 spawn + StringDecoder + AGY_CLI_DISABLE_AUTO_UPDATE=true + 单实例 drain guard + SIGKILL 升级官方 `agy usage --json` CLI 引擎、解耦 90s 会话冷启动配额水合与默认关闭的 quotaBarSmartRefresh 按消耗智能刷新状态机 [兼容只读 user/ 目录]、user/custom.css 旧配额块内存热过滤、2.40.0 sidebar-agent-row-provisioning-status 与 10 类 PDF excludeI18n 迁移、Browser 级 CDP 事件发现与 SingletonLock 零子进程空闲短路、M2 非拉黑 WAL 增量暂缓 + 自适应 35s~120s 接管窗口 + 双通道独立接力、融合胶囊与上下文三段拆解 SQLite 增量同步、Swarm 子帧同步与 2.5s 热重载感知）
+│   ├── runtime.js                  # 浏览器端紧凑注入引擎（由 src/runtime/*.js 压缩编译：宿主指纹门禁与 0ms 防闪白、01-theme-bridge.js 双态 bridge↔yield 18 槽变量注入 + 零 :has() JS data 属性驱动 + 强对比度与三层 WCV 浏览器开孔自动退让、02-stylesheets.js 挂载后即刻释放 boot.cssText/customCss、03-host-guards.js 统一 O(1) 双层 WeakMap + pdfSentinelObs PDF 预览隔离 [#84/#86]、04-preset-state.js Sidecar 实时主题推送与晚挂载握手、七段式外观主题 + 独立「跟随系统」+ `[ EN | 中文 ]` 二元语言零重刷切换 + 底部绿框「插件设置」分组 [含 quotaBarSmartRefresh 开关]、六样式表冷热分片与 <1ms 原版旁路、`/` 斜杠命令双行折行、modules.perfShield 渲染护盾、07-i18n-engine.js 懒构建二级索引 + 9 类 React 分段权限按钮零 DOM 改写无损翻译 [#89] + CONTROL_SCOPED_SHORT_WORDS 短词守卫 + Diff/PDF/动态文本隔离、Electron 原生右键菜单 REV=3、仿 Claude 紧凑右键浮窗与 2.40.0 Shift+右键 / 13 项 PASS_THROUGH_SEL 原生透传、底栏融合胶囊与可选侧栏官方 CLI 配额卡片；零 user/custom.js、零私有配额 RPC 与零 Amark 桥接）
+│   ├── theme.css                   # 构建期预编译 Blink 哈希分桶 + 无损压缩纯语义变量样式表（零 `:has()`、THEME_ONLY_CSS 零 `:nth-*/:empty`，由 src/styles/*.css 经 scripts/lib-css-optimize.mjs 编译产出）
+│   └── i18n.json                   # 4,391 条零冲突紧凑 JSON 基准词典（挂载至 Object.create(null)，含构建期大小写唯一性硬门禁）
 └── user/                           # 【用户改装层】升级 100% 保留，守护进程每 2.5s 检测 mtimeMs 热重载注入
-    ├── config.json                 # 开关配置（enabled / channel / preset / darkPreset / tokenIconStyle / installedLocale / metricsMode / contextLimit / contextLimitOverride / tokenPricing / modules / themeVars / darkThemeVars）
+    ├── config.json                 # 开关配置（enabled / channel / preset / darkPreset / tokenIconStyle / quotaBarSmartRefresh / installedLocale / metricsMode / contextLimit / contextLimitOverride / tokenPricing / modules / themeVars / darkThemeVars）
     ├── custom.css                  # 自定义追加 CSS（独立挂载于 #antigravity-user-custom-style）
     └── i18n.override.json          # 自定义词条覆盖或新增（支持扁平键值对或 "exact": { ... }，优先级高于 core/i18n.json 与菜单词表）
 ```
@@ -96,7 +96,7 @@ chuanban-antigravity-theme/
 ```bash
 node install.mjs doctor
 ```
-重点检查输出中的 `fonts.allRequiredInstalled`（以及缺失列表 `fonts.missing`）、`node.serviceExecPath`、`launchAgent`（macOS LaunchAgent 存活状态与 LWCR / `78: EX_CONFIG` 签名自愈诊断）、`officialPlugins`（两套原生插件安装与版本状态）、`contextUsageIndicator`（宿主 `userSettings.contextUsageIndicatorEnabled` 当前状态与归属）与 `coreIntegrity.sourceSync`（在源码仓库运行 `doctor` 时自动比对仓库 `core/*` 与已安装目录的 SHA-256）：
+重点检查输出中的 `fonts.allRequiredInstalled`（以及缺失列表 `fonts.missing`）、`node.serviceExecPath`、`launchAgent`（macOS LaunchAgent 存活状态与 LWCR / `78: EX_CONFIG` 签名自愈诊断）、`officialPlugins`（两套原生插件安装与版本状态）、`i18n`（独立汉化体检段：`status` / `installedDictCount` / `liveDictCount` / `observerActive`）、`contextUsageIndicator`（宿主 `userSettings.contextUsageIndicatorEnabled` 当前状态与归属）与 `coreIntegrity.sourceSync`（在源码仓库运行 `doctor` 时自动比对仓库 `core/*` 与已安装目录的 SHA-256）：
 - **若 `fonts.allRequiredInstalled === false`**：
   1. **若用户本地已下载好字体目录或 `.zip` 压缩包（如 `~/Downloads`）**：直接一键安装（支持自动识别并解压目录内多个字体 `.zip` 至 `~/Library/Fonts`）：
      ```bash
@@ -151,7 +151,7 @@ node install.mjs install --sync-user
 **关键行为与边缘判读（必读）**：
 1. **单图标纯净模式（无多余 `.app` 图标）**：
    - 默认不创建第二个 `.app` 图标：`doctor` 返回 `antigravity.launcherMode: "single-icon-m2-relay"` 且 `antigravity.launcherInstalled: false`，`install` 返回 `launcherStatus.mode: "single-icon-m2-relay"` 且 `launcherStatus.launchers: []`，**均属于正常预期设计，切勿误判为安装失败**（仅显式传 `--with-launcher` 时才生成可选 `Antigravity (Theme).app` 启动器）。
-2. **Antigravity `2.33.0+` ~ `2.39.0+` 调试端口接力、LaunchAgent LWCR 自愈与三态自动接管守卫**：
+2. **Antigravity `2.33.0+` ~ `2.40.0+` 调试端口接力、LaunchAgent LWCR 自愈与三态自动接管守卫**：
    - Antigravity `2.33.0+` 默认不生成 `DevToolsActivePort`，需携带 `--remote-debugging-port=0` 启动。后台守护进程内置重构后的 **M2 冷启动接力**（自适应 `35s` 常规 / `65s` 守护复活 / `90s` 客户端更新 / `120s` 开机早期时间窗 + 跨拍 WAL 增量暂缓绝不永久拉黑 + 连续未确认失败 `3` 次才熔断 + 双通道独立接力 + 原进程 `--flag`/代理保留）。
    - `registerSystemService()` 与 `runRollback()` 内置 **macOS LaunchAgent LWCR / `78: EX_CONFIG` 自愈（#79）**：若 Homebrew 就地升级 `node` 导致 launchd 缓存签名哈希陈旧（`spawn failed`），自动执行 `bootout` + `bootstrap` 并验证进程真实 PID 存活；`relaunch` 在停进程前强制校验 `.app` 路径存在性。
    - `node install.mjs install` 在默认服务模式下若检测到 `cdpStatus: "missing_opt_in_flag"`，会自动调用 `detectAntigravityHostSessionContext()` 判定终端语境：
@@ -163,7 +163,7 @@ node install.mjs install --sync-user
 ```bash
 node install.mjs verify
 ```
-当顶层输出 `"ok": true`、`"themeStyle": true`、`fonts.allRequiredInstalled: true`，且 `live.state` 下 `"bodyReady": true`、`"hasStyle": true`、`"dictCount": 2438`（在源码仓库目录运行 `doctor` 时还会返回 `launchAgent`、`coreIntegrity.sourceSync.inSync: true`、`contextUsageIndicator` 与 `officialPlugins.plugins.*` 状态）时，代表主题、字体、汉化、右键菜单、融合指标胶囊与零 CDP 原生「Token 统计」Sidecar 已全部实机生效。
+当顶层输出 `"ok": true`、`"themeStyle": true`、`fonts.allRequiredInstalled: true`，且 `live.state` 下 `"bodyReady": true`、`"hasStyle": true`、`"dictCount": 4391`、`"i18nObserverActive": true`（在源码仓库目录运行 `doctor` 时还会返回 `launchAgent`、`i18n.status: "active"`、`coreIntegrity.sourceSync.inSync: true`、`contextUsageIndicator` 与 `officialPlugins.plugins.*` 状态）时，代表主题、字体、汉化、右键菜单、融合指标胶囊与零 CDP 原生「Token 统计」Sidecar 已全部实机生效。
 
 ---
 
@@ -179,6 +179,7 @@ node install.mjs verify
   "preset": "morandi",
   "darkPreset": "onyx",
   "tokenIconStyle": "monochrome",
+  "quotaBarSmartRefresh": false,
   "installedLocale": "zh-CN",
   "contextLimit": 256000,
   "tokenPricing": {
@@ -210,15 +211,16 @@ node install.mjs verify
 - **`preset`（浅色与原版预设）**：`"morandi"`（默认莫兰迪古典矿物）、`"meadow"`（**草墨石砚**：`2560×1792` 细磨灰石画布 × 石砚青灰外框 × 森草绿 `1px` 现代扁平配无衬线正文与 macOS 活字润墨）、`"absolutely"`（致敬 Claude 书卷暖白）、`"native"`（官方原版配色与原版字体，补齐 `Google Sans Code` + `PingFang SC`）、`"claude-desktop-purewhite"`（莫兰迪素绢浅雾）、`"vintage-deep"`（莫兰迪敦煌古壁）；旧版 `"high-contrast"` 升级时自动平滑映射至 `"morandi"`。
 - **`darkPreset`（黑夜配色预设）**：默认 `"onyx"`（深海冷碳黑）；设为 `"forest-night"`（**幽林深色**：暖松炭黑 × 翠草绿现代扁平无衬线夜间，外观面板 **🌲 松树按钮**）或 `"claude-warm"`（**暖纸深色**：书卷暖炭夜间，外观面板 **📖 书卷按钮**）并自动持久化。
 - **`tokenIconStyle`（Token 统计侧栏图标样式）**：默认 `"monochrome"`（单色线条图标，与左侧扩展栏原生图标统一）；设为 `"original"` 恢复原色多彩看板图标（可直接在外观界面底部绿框「插件设置」实时切换）。
+- **`quotaBarSmartRefresh`（侧栏配额卡片按消耗智能自动刷新）**：默认 `false`（严格零定时轮询）；仅当用户显式开启侧栏配额卡片（`modules.quotaBar: true`）且在外观底部绿框「插件设置」中主动打开本开关时生效——通过 SQLite 会话增量消耗门控（有真实 token 消耗后延迟触发，无对话/不可见/冷却期内零 CLI 调用，且兼容只读 `user/` 目录权限保护）。
 - **「跟随系统 / Follow System」开关**：直接复用客户端自身 `system` 主题模式，不新增 `config.json` 字段；开启后随 macOS 系统深浅自动在当前任意 `preset` 与 `darkPreset` 配对之间切换。
 - **`modules.i18n` / `installedLocale`**：默认启用中文汉化（也可直接在外观界面点击 **`[ EN | 中文 ]`** 一键零重刷切换并自动落盘，零 CDP Token 统计 Sidecar 会同步跟随切换中英文）；若将 `"installedLocale"` 设为 `"none"` 则完全不加载汉化词典。
 - **`tokenPricing`（可选，单位：USD / 1M Tokens）**：覆盖原生「Token 统计」Sidecar 面板中各模型的离线 API 参考估价单价（默认内置 2026-12-01 官方公开费率；按模型名关键字大小写不敏感匹配，支持 `{ "in", "cache", "out" }` 对象或 `[in, cache, out]` 三元数组）。
 - **`metricsMode`（可选）**：默认 `"compact"`（融合底栏胶囊 `{tok/s} · {已用}/{上限} [○]` + `已压/Cmp` + 无干扰绿阶数字 + 上下文三段拆解条悬停卡 + 点击直达原生官方配额弹窗，Remote SSH 与空白对话自动退让）；如需旧版完整行内展示可设 `"metricsMode": "full"`。
 - **`contextLimit` / `contextLimitOverride`**：默认从会话元数据动态识别真实模型上下文窗口（`256k` / `512k` / `840k` / `1M+`），缺失时回退 `contextLimit`；如需全局强制锁定固定上限，可设正整数 `"contextLimitOverride": 1000000`。
 - **`modules`**：支持独立开关各模块：
-  - `"metrics": false` 关闭底栏融合指标胶囊并剥离对应 JS 载荷（同时在守护进程启动时跳过加载 `node:sqlite`，进一步降低内存占用）；
+  - `"metrics": false` 关闭底栏融合指标胶囊并剥离对应 JS 载荷（当且仅当同时未开启 `modules.quotaBar + quotaBarSmartRefresh` 时在守护进程跳过加载 `node:sqlite`，进一步降低内存占用）；
   - `"metricsOfficialBtn": false` 隐藏底栏融合胶囊中的原生官方配额按钮点击桥接（可在外观「插件设置」切换）；
-  - `"quotaBar": true` 按需启用左下角**侧栏实时配额卡片**（默认 `false` 且守护进程自动裁剪对应 CSS+JS 零注入；纯经无 Shell `execFile` 按需调用官方公开 `agy usage --json` CLI，仅手动点击/悬停触发，零后台轮询、零私有 RPC；亦可在外观「插件设置」零重启即时开关）；
+  - `"quotaBar": true` 按需启用左下角**侧栏实时配额卡片**（默认 `false` 且守护进程自动裁剪对应 CSS+JS 零注入；纯经 macOS 无 Shell 流式 `spawn` + `StringDecoder` + `AGY_CLI_DISABLE_AUTO_UPDATE=true` + 单实例 drain guard 调用官方公开 `agy usage --json` CLI，开启后支持 `90s` 会话冷启动自动水合、手动点击/悬停刷新与默认关闭的 `quotaBarSmartRefresh` 按消耗智能刷新，零定时盲扫、零私有 RPC；亦可在外观「插件设置」零重启即时开关）；
   - `"autoEnableContextUsageIndicator": false` 阻止 `install` 自动将宿主 `~/.gemini/config/config.json` 未设置的 `userSettings.contextUsageIndicatorEnabled` 开启为 `true`（注：若宿主中用户已手动设为 `false`，即便此项为 `true` 也绝不覆写）；
   - `"perfShield": false` 关闭原版渲染瓶颈轻量护盾（实验性容器隔离独立为默认关闭的 `"perfShieldContain": false`）；
   - `"tokenAnalytics": false` 在执行 `install` 时自动移除 `~/.gemini/config/plugins/chuanban-token-analytics/`；
@@ -238,7 +240,7 @@ node install.mjs verify
 # 安全模式：绕过 user/ 层仅注入纯净 core/ 内核，快速定界是否为自定义配置冲突
 node install.mjs verify --safe-mode
 
-# 检查环境、字体完整性、稳定 Node 路径、LaunchAgent LWCR 健康状态、进程参数、core/* SHA-256、原生插件状态、宿主配额指示器状态、源码同步状态与窗口实时状态
+# 检查环境、字体完整性、稳定 Node 路径、LaunchAgent LWCR 健康状态、独立 i18n 汉化体检段、进程参数、core/* SHA-256、原生插件状态、宿主配额指示器状态、源码同步状态与窗口实时状态
 node install.mjs doctor
 
 # 在独立浏览器窗口直开「Token 统计」看板（离线只读解析 Stable/Insiders/CLI 数据库，不依赖 Antigravity 启动）
@@ -261,8 +263,8 @@ node install.mjs uninstall
 
 ## 六、安全加固约束
 
-1. **零任意代码注入、零私有配额 RPC & 零对话流操控**：已移除 `user/custom.js` 动态前端 JS 执行（`new Function` / `window.__AG_PATCH_CTX__`）与外部 `antigravity-zh-title-patch.py` Python 脚本自动调用；**持续整块排除上游 Amark 提示词注入、自动点击发送对话流桥接与 Amark 安装引导**；可选侧栏实时配额卡片（`08b-sidebar-quota.js` / `modules.quotaBar: false` 默认关闭且零注入）已按上游 `v6.3.6`（#75）**100% 移除 React Fiber 窃取与私有 RPC `retrieveUserQuotaSummary`**，仅在用户主动点击/悬停时由守护进程经无 Shell `execFile` 调用官方公开 `agy usage --json` CLI（零后台轮询）；`user/` 层仅支持声明式配置（`config.json`）、纯 CSS（`custom.css`）与词典覆盖（`i18n.override.json`）。
+1. **零任意代码注入、零私有配额 RPC & 零对话流操控**：已移除 `user/custom.js` 动态前端 JS 执行（`new Function` / `window.__AG_PATCH_CTX__`）与外部 `antigravity-zh-title-patch.py` Python 脚本自动调用；**持续整块排除上游 Amark 提示词注入、自动点击发送对话流桥接与 Amark 安装引导**；可选侧栏实时配额卡片（`08b-sidebar-quota.js` / `modules.quotaBar: false` 默认关闭且零注入）已按上游 `v6.3.6`（#75）**100% 移除 React Fiber 窃取与私有 RPC `retrieveUserQuotaSummary`**，仅由守护进程经 macOS 无 Shell 流式 `spawn` + `StringDecoder` + `AGY_CLI_DISABLE_AUTO_UPDATE=true` + 单实例 drain guard 调用官方公开 `agy usage --json` CLI（支持 `90s` 会话冷启动自动水合、手动刷新与默认关闭的 `quotaBarSmartRefresh` 按消耗门控刷新，零定时盲扫）；`user/` 层仅支持声明式配置（`config.json`）、纯 CSS（`custom.css`）与词典覆盖（`i18n.override.json`）。
 2. **运行时 SHA-256 强校验（Fail-Closed）**：`core/daemon.mjs` 在启动（含 `--keep-alive` 接管路径）及每次内核热重载前逐字节核验 `core/manifest.json` 中 4 个核心文件的 SHA-256 与文件大小；若发现缺失或篡改，启动阶段立即以非零退出，运行期间拒绝继续注入。
 3. **零后台自动联网更新**：已移除在线自更新模块与 24 小时后台联网检测，守护进程日常运行不向任何远端 GitHub/镜像发起自动请求；版本更新完全由用户或 Agent 在本地仓库显式执行 `git pull && node install.mjs install` 完成，升级与回滚均使用 `0700`/`0600` 暂存目录并严格保留 `--no-service` 无常驻安装模式。
-4. **默认纯离线只读 Sidecar、属主独占权限、无 Shell 外部桥接与下载/解压安全隔离**：`plugins/chuanban-token-analytics/` 默认只读本地 SQLite、零网络外连、零后台轮询，并在空闲 `120s` 后自动释放内存缓存（Sidecar 主题同步消息严格校验 `event.source === window.parent` 并拦截 `url(...)`）；其持久化索引缓存收口至 `~/.gemini/antigravity/theme-patch/.cache/sidecar-token-analytics-index.json`（`0700`/`0600` 属主独占权限，拒绝公共 `/tmp`）；可选实时配额（看板「实时配额」与默认关闭的侧栏卡片）均仅在用户主动操作时经 macOS 无 Shell `execFile` 调用官方公开 CLI `agy usage --json`（冷却防抖 + `/api/quota` Loopback Host/Origin CSRF 校验）；安装目录 `~/.gemini/antigravity/theme-patch/`、LaunchAgent `.plist`（含 `AbandonProcessGroup: true` 与 LWCR 自愈）、包装脚本、`.cache/` 缓存（含 `host-config-changes.json` 留痕）、旧配额 CSS 清理备份、PID/按通道冷却锁、字体下载缓存与临时 `.zip` 解压目录、原子写入配置文件及日志统一收紧为 `0700` / `0600`；外部浏览器预览（`.html/.pdf/.svg` 白名单）与实盘外部 IDE 唤起强制使用 `execFile`（零 Shell 执行）并校验 `file://`、`realpathSync`、普通文件属性与 `350ms` 节流；字体自动下载强制校验二进制魔数与 **SHA-256** 并熔断 HTML 拦截页，`.zip` 解压阶段忽略符号链接并按文件名安全拷贝至 `~/Library/Fonts`；守护进程与 `relaunch` 日志自动脱敏代理 URL 凭据与 iframe URL `token` 参数。
+4. **默认纯离线只读 Sidecar、属主独占权限、无 Shell 外部桥接与下载/解压安全隔离**：`plugins/chuanban-token-analytics/` 默认只读本地 SQLite、零网络外连、零后台轮询，并在空闲 `120s` 后自动释放内存缓存（Sidecar 主题同步消息严格校验 `event.source === window.parent` 并拦截 `url(...)`）；其持久化索引缓存收口至 `~/.gemini/antigravity/theme-patch/.cache/sidecar-token-analytics-index.json`（`0700`/`0600` 属主独占权限，拒绝公共 `/tmp`）；可选实时配额（看板「实时配额」与默认关闭的侧栏卡片）均经 macOS 无 Shell 流式 `spawn`（`shell: false` + `AGY_CLI_DISABLE_AUTO_UPDATE=true` + 早解析 JSON 终止 + `SIGTERM`→`SIGKILL` 升级 + 单实例并发排空）调用官方公开 CLI `agy usage --json`（冷却防抖 + `/api/quota` Loopback Host/Origin CSRF 校验）；安装目录 `~/.gemini/antigravity/theme-patch/`、LaunchAgent `.plist`（含 `AbandonProcessGroup: true` 与 LWCR 自愈）、包装脚本、`.cache/` 缓存（含 `host-config-changes.json` 留痕）、旧配额 CSS 清理备份、PID/按通道冷却锁、字体下载缓存与临时 `.zip` 解压目录、原子写入配置文件（严格尊重用户只读 `user/` 目录权限锁）及日志统一收紧为 `0700` / `0600`；外部浏览器预览（`.html/.pdf/.svg` 白名单）与实盘外部 IDE 唤起强制使用 `execFile`（零 Shell 执行）并校验 `file://`、`realpathSync`、普通文件属性与 `350ms` 节流；字体自动下载强制校验二进制魔数与 **SHA-256** 并熔断 HTML 拦截页，`.zip` 解压阶段忽略符号链接并按文件名安全拷贝至 `~/Library/Fonts`；守护进程与 `relaunch` 日志自动脱敏代理 URL 凭据与 iframe URL `token` 参数。
 5. **可选无常驻模式**：如不需要后台 LaunchAgent，可使用 `node install.mjs install --no-service` 部署后按需手动执行 `daemon.mjs` 或 `daemon.mjs --once`（不会触发安装期自动重启接管，且后续运行 `rollback` 会自动延续无常驻状态）。

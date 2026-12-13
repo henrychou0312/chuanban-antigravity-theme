@@ -4,6 +4,31 @@
 
 ---
 
+## [v6.3.16-macos-slim] - 2026-12-12
+
+> **适用平台**：仅限 **macOS（`darwin`）**（Antigravity **`2.40.0+`** / `2.39.x` / `2.38.x` / `2.37.x` / `2.36.x` / `2.35.x` / `2.34.0+` 及 macOS Insiders `1.0.20261208+`）  
+> **变更定位**：同步上游 [`Anarcadia/chuanban-antigravity-theme-patch`](https://github.com/Anarcadia/chuanban-antigravity-theme-patch) **`v6.3.11` ~ `v6.3.16`**（`bc32b75` ~ `3c52b45`，10 个提交 / 6 个版本）全部 macOS 适用更新，并完整保留 PR #13 精简低内存架构与安全红线（主动跳过仅服务已移除在线热升级器的 **`v6.3.13`** 及全部 Windows / Linux / Amark 专属代码）。
+
+### Added & Fixed（零 `:has()` 与 O(1) PDF 性能根治 + `agy` 流式解析与按消耗智能刷新 + `2.40.0` 右键透传 + `4,391` 条零冲突词典）
+- **彻底清零全表 `:has()` 与 `THEME_ONLY_CSS` 位置伪类，落地 O(1) 分层 PDF 预览隔离（`src/styles/` / `src/runtime/` / `scripts/build.mjs` / `core/daemon.mjs`，同步上游 `v6.3.11` ~ `v6.3.12` / #84 / #86 / PR #87）**：
+  - **永久构建门禁与零 `:has()` / 零位置伪类**：`scripts/build.mjs` 新增永久硬门禁，禁止编译后 `core/theme.css` 出现任何活跃 `:has()`，并禁止 `THEME_ONLY_CSS` 出现 `:nth-*(...)` 或 `:empty` 位置失效伪类；移除 `.pdf-sdk-root` 字体变量覆写与 `:not([data-markdown-root] *)` 祖先回溯，拆分 `#antigravity\.agentSidePanelInputBox` 与 `.surface-composer` 提升 Blink Bloom 过滤 O(1) 拒绝率；
+  - **以零开销属性同步替代全部 5 类 `:has()`**：通过 `@keyframes ag-composer-host-probe` / `ag-composer-shelf-probe` / `ag-mono-icon-probe` 与作用域观察器实时维护 `data-ag-composer-tray`、`data-ag-closed-shelf-wrap`、`data-ag-slash-wrap-row`、`data-ag-ctx-open`、`data-has-copy-btn` 与 `data-ag-mono-icon="token-analytics"`（仅限 Token 统计，零 Amark）；
+  - **统一 O(1) 分层 `isPdfSubtree` 与 `pdfSentinelObs`**：`00-bootstrap.js` 新增双层 `WeakMap` 缓存（正/负命中 0 次 `closest()`）与大 `<canvas>` 预览容器自动识别/失活，`02-stylesheets.js` / `03-host-guards.js` / `05-settings-switcher.js` / `06-metrics-pill.js` / `07-i18n-engine.js` / `08b-sidebar-quota.js` 全部接入 O(1) PDF 短路（2,000+ PDF 文本节点滚动零全表扫描、0 次 canvas 遍历、0 次强制布局），`core/daemon.mjs` 自动将 10 个 PDF 选择器追加至旧配置 `excludeI18n` 迁移。
+- **官方 `agy usage --json` 流式提前返回、90s 会话级冷启动水合与默认关闭的「按消耗自动刷新」（`plugins/chuanban-token-analytics/sidecars/token_analytics/quota_cli.mjs` / `core/daemon.mjs` / `src/runtime/{00-bootstrap,05-settings-switcher,08b-sidebar-quota}.js` / `src/styles/05-sidebar-quota.css`，同步上游 `v6.3.14` ~ `v6.3.15` / PR #85 / #82 / #83 / #91）**：
+  - **macOS 流式 `spawn` + `StringDecoder` + 单实例收尾互斥锁**：Sidecar 与守护进程均从阻塞 `execFile` 升级为流式 `spawn` + `StringDecoder`（防多字节 UTF-8 切分乱码）+ `AGY_CLI_DISABLE_AUTO_UPDATE: "true"`：收到首个完整 `SUCCESS` JSON 即刻返回并让子进程在后台 `6.5s` 宽限期内自然退场（超时后 `SIGTERM` → `1.5s` `SIGKILL` 升级回收，并发调用经单实例 drain guard 串行化防止僵死进程堆积；纯 POSIX/macOS 实现，零 `cmd.exe`/`taskkill`）；
+  - **会话级 90s 冷启动水合（与智能刷新解耦，#91）**：仅当用户主动开启 `modules.quotaBar: true` 且窗口前台可见、缓存为空或超过 `90s` 时，在 `2.5s` 防抖后自动拉取 1 次初始配额（多开窗口共享缓存不重复拉取，客户端退出或无宿主目标持续 `5s` 后自动重置会话状态）；
+  - **默认关闭的「按消耗自动刷新（`quotaBarSmartRefresh: false`）」用量蓄水池**：开启后基于本地 SQLite `gen_metadata` 增量监控等效消耗（`5×输出 + 1×新增输入 + 0.1×缓存 ≥ 60,000` 或调用 `≥ 8` 次），叠加密集生成期 `8s` 静默防抖、`180s` 全局冷却、配额重置线（`resetSec + 5s`）满血刷新与前台可见性挂起，并支持三语文案、外观设置开关、损坏/只读配置安全回滚及 `modules.metrics: false` 下的按需 `node:sqlite` 懒加载独立运行。
+- **全面适配 Antigravity `2.40.0`、零冲突词典扩充至 `4,391` 条与 `doctor` 独立 `i18n` 诊断段（`src/i18n/base-zh-CN.json` / `src/runtime/{00-bootstrap,07-i18n-engine,08-context-menu}.js` / `core/daemon.mjs` / `install.mjs`，同步上游 `v6.3.16` / #89 / #94）**：
+  - **`2.40.0` 右键菜单无损透传与免翻漂移**：`08-context-menu.js` 调整 `Shift + 右键` 与 13 项 `PASS_THROUGH_SEL`（编辑器、终端、树形栏等）逻辑为关闭自绘浮窗后直接 `return`，不再调用 `preventDefault()` / `stopImmediatePropagation()`，恢复 Antigravity `2.40.0` Electron 原生菜单与 Monaco/xterm 右键菜单；同步将 `2.40.0` 新增 `[data-testid="sidebar-agent-row-provisioning-status"]` 纳入四端免翻隔离；
+  - **词典翻倍精校至 `4,391` 条（0 大小写碰撞，#89 / #94）**：同步上游扩充词库（4,370 基础词条 + 21 增量词条 = `4,391` 条，修正遥测隐私文案并剔除错位/品牌词陷阱），新增 `CONTROL_SCOPED_SHORT_WORDS` 控件作用域短词守卫；新增 Issue #89 全部 9 类 React 分段权限按钮（`#text + <strong> + #text`）零 DOM 改写无损翻译与还原、权限/项目/侧栏状态动态模板以及 `More options for <name>` / `Open Subagent:` 属性规则；
+  - **`install.mjs doctor` 独立 `i18n` 体检段**：`inspectLiveWindow` 新增 `i18nObserverActive` 探针，`doctor` 新增 `i18n` 诊断段精准区分 `active`、`disabled_by_user`、`english_edition`、`window_not_running`、`daemon_not_injected` 与 `dict_empty_or_observer_stopped`；同步补充 4 套 macOS 适配自动化验证脚本（总计 14 套全绿通过）。
+
+### Skipped & Security（保持 macOS 精简低内存与安全边界）
+- **显式跳过上游 `v6.3.13`（PR #88 `resolveUpgradeNodeExecPath`）**：该改动仅服务于 `core/daemon.mjs` 的在线热升级器 `runHotUpgrade`，本仓库已在 `v6.3.10-macos-slim`（PR #13）彻底移除在线自更新子系统；LaunchAgent 持久 Node 路径解析已由本仓 `install.mjs` 内置的 `resolveStableNodeExecPath()`（含严格 `realpathSync` 校验）完整覆盖。
+- **严守 macOS-only、零 Amark 与运行时低内存安全基线**：持续零引入 Windows / Linux / WSL2 / `taskkill` / `cmd.exe` / Amark / `user/custom.js` / 私有配额 RPC 代码；保留 `core/manifest.json` Fail-Closed SHA-256（`version: "6.3.16"`, `platform: "darwin"`）、`0700`/`0600` 属主独占权限（持久化写入时尊重用户只读 `user/` 目录锁定不强改写权限）、`--no-service` 无常驻模式、按需裁剪与懒加载 `node:sqlite` 内存优化，以及 Antigravity 原生划词浮窗（`引用 ⌘L | 支线提问 ⌘E`）。
+
+---
+
 ## [v6.3.10-macos-slim] - 2026-12-09
 
 > **适用平台**：仅限 **macOS（`darwin`）**（Antigravity **`2.39.0+`** ~ `2.34.0+` 及 macOS Insiders `1.0.20261208+`）  
