@@ -765,7 +765,7 @@ function normalizeQuotaBarEnabledValue(rawVal) {
   return true;
 }
 
-function broadcastQuotaBarEnabledToTargets(rawEnabled, excludeTargetId = null) {
+function broadcastQuotaBarEnabledToTargets(rawEnabled, excludeTargetId = null, opts = {}) {
   if (!activeConfig.enabled) return;
   const wantEnabled = normalizeQuotaBarEnabledValue(rawEnabled);
   if (activeConfig.modules && typeof activeConfig.modules === 'object') {
@@ -776,17 +776,29 @@ function broadcastQuotaBarEnabledToTargets(rawEnabled, excludeTargetId = null) {
     cachedBundleSig = '';
     rebuildBundleIfNeeded({ fromUiPersist: true });
   }
+  const skipInject = Boolean(opts && opts.skipInject);
   const expr = `window.__ag_set_host_quota_bar_enabled && window.__ag_set_host_quota_bar_enabled(${JSON.stringify(wantEnabled)}, false)`;
   const tasks = [];
   for (const [id, entry] of attachedTargets.entries()) {
     if (!entry?.hostConfirmed) continue;
-    if (entry.updateNewDocScript) {
+    if (!skipInject && entry.updateNewDocScript) {
       tasks.push(entry.updateNewDocScript(true).catch(() => {}));
     }
     if (entry.type !== 'iframe') {
-      if (wantEnabled && entry.inject) {
-        // 默认关闭态下 08b-sidebar-quota.js 与配额 CSS 已被裁剪，实时开启时直接重注入完整包以零重启挂载
-        tasks.push(entry.inject().catch(() => {}));
+      if (wantEnabled) {
+        if (!skipInject && entry.inject) {
+          // 默认关闭态下 08b-sidebar-quota.js 与配额 CSS 已被裁剪，实时开启时直接重注入完整包以零重启挂载
+          tasks.push(
+            entry
+              .inject()
+              .then(() => {
+                if (isQuotaSmartRefreshGateOpen() && entry.syncMetricsForSession) {
+                  return entry.syncMetricsForSession(true);
+                }
+              })
+              .catch(() => {})
+          );
+        }
       } else if ((!excludeTargetId || id !== excludeTargetId) && entry.send) {
         tasks.push(entry.send('Runtime.evaluate', { expression: expr, returnByValue: false }).catch(() => {}));
       }
@@ -1345,8 +1357,11 @@ async function execOfficialAgyBinaryOnce(bin) {
 
     const child = spawn(bin.cmd, ['usage', '--json'], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env
+      env,
+      shell: false
     });
+    child.stdout?.on('error', () => {});
+    child.stderr?.on('error', () => {});
 
     const destroyChildPipes = () => {
       try {
@@ -1371,6 +1386,15 @@ async function execOfficialAgyBinaryOnce(bin) {
           } catch {}
           finalizeDrain();
           if (!settled) {
+            if (maxBufferExceeded) {
+              settle({
+                ok: false,
+                errorCode: 'cli_error',
+                error: 'agy usage stdout exceeded maxBuffer',
+                binaryPath: bin.cmd
+              });
+              return;
+            }
             const err = Object.assign(new Error('agy usage terminated by SIGKILL'), {
               code: null,
               signal: 'SIGKILL',
@@ -1420,12 +1444,17 @@ async function execOfficialAgyBinaryOnce(bin) {
       if (settled) return;
       stdout += stdoutDecoder.end();
       stderr += stderrDecoder.end();
-      if (timedOut || maxBufferExceeded || code !== 0 || signal) {
-        const msg = maxBufferExceeded
-          ? 'agy usage stdout exceeded maxBuffer'
-          : signal
-            ? `agy usage terminated by ${signal}`
-            : `agy usage exited with code ${code}`;
+      if (maxBufferExceeded) {
+        settle({
+          ok: false,
+          errorCode: 'cli_error',
+          error: 'agy usage stdout exceeded maxBuffer',
+          binaryPath: bin.cmd
+        });
+        return;
+      }
+      if (timedOut || code !== 0 || signal) {
+        const msg = signal ? `agy usage terminated by ${signal}` : `agy usage exited with code ${code}`;
         const err = Object.assign(new Error(msg), {
           code,
           signal,
@@ -3126,7 +3155,7 @@ function rebuildBundleIfNeeded(opts = {}) {
       broadcastUiLangToTargets(modules.i18n === false ? 'en' : 'target', null);
     }
     if (prevActiveQuotaBarEnabled !== null && (modules.quotaBar === true) !== prevActiveQuotaBarEnabled) {
-      broadcastQuotaBarEnabledToTargets(modules.quotaBar === true, null);
+      broadcastQuotaBarEnabledToTargets(modules.quotaBar === true, null, { skipInject: true });
     }
     if (prevActiveQuotaSmartRefresh !== null && quotaBarSmartRefresh !== prevActiveQuotaSmartRefresh) {
       broadcastQuotaSmartRefreshToTargets(quotaBarSmartRefresh, null);
@@ -6917,6 +6946,7 @@ function attachTarget(target, endpoint) {
             if (persistedOk) {
               if (wantEnabled && activeConfig.quotaBarSmartRefresh && sqliteLoadState === 'idle') {
                 void ensureSqliteLoaded().then(() => {
+                  rebuildBundleIfNeeded({ fromUiPersist: true });
                   broadcastQuotaBarEnabledToTargets(wantEnabled, target.id);
                 });
               } else {
@@ -6934,6 +6964,7 @@ function attachTarget(target, endpoint) {
             if (persistedOk) {
               if (wantEnabled && sqliteLoadState === 'idle') {
                 void ensureSqliteLoaded().then(() => {
+                  rebuildBundleIfNeeded({ fromUiPersist: true });
                   broadcastQuotaSmartRefreshToTargets(wantEnabled, target.id);
                 });
               } else {

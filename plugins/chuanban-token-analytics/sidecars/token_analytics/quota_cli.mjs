@@ -319,7 +319,10 @@ async function runAgyUsageSubprocess() {
     const child = spawn(bin.cmd, ["usage", "--json"], {
       stdio: ["ignore", "pipe", "pipe"],
       env,
+      shell: false,
     });
+    child.stdout?.on("error", () => {});
+    child.stderr?.on("error", () => {});
 
     const destroyChildPipes = () => {
       try {
@@ -345,6 +348,10 @@ async function runAgyUsageSubprocess() {
           finalizeDrain();
           if (!settled) {
             settled = true;
+            if (maxBufferExceeded) {
+              reject(Object.assign(new Error("agy usage stdout exceeded maxBuffer"), { code: "cli_error" }));
+              return;
+            }
             const err = Object.assign(new Error("agy usage terminated by SIGKILL"), {
               code: null,
               signal: "SIGKILL",
@@ -389,12 +396,12 @@ async function runAgyUsageSubprocess() {
       settled = true;
       stdout += stdoutDecoder.end();
       stderr += stderrDecoder.end();
-      if (timedOut || maxBufferExceeded || code !== 0 || signal) {
-        const msg = maxBufferExceeded
-          ? "agy usage stdout exceeded maxBuffer"
-          : signal
-            ? `agy usage terminated by ${signal}`
-            : `agy usage exited with code ${code}`;
+      if (maxBufferExceeded) {
+        reject(Object.assign(new Error("agy usage stdout exceeded maxBuffer"), { code: "cli_error" }));
+        return;
+      }
+      if (timedOut || code !== 0 || signal) {
+        const msg = signal ? `agy usage terminated by ${signal}` : `agy usage exited with code ${code}`;
         const err = Object.assign(new Error(msg), {
           code,
           signal,

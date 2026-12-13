@@ -3291,6 +3291,7 @@ await runScenario("O-20", "真实子进程全边界（1字节UTF-8 / 无status /
   );
   const rH = await dApi.execOfficialAgyBinaryOnce({ cmd: binFlood, bare: false });
   assert.equal(rH.ok, false);
+  assert.equal(rH.errorCode, "cli_error");
   assert.ok(/exceeded maxBuffer/i.test(rH.error || ""), `Expected exceeded maxBuffer error, got: ${rH.error}`);
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(listTaggedProcesses(floodTag).length, 0);

@@ -27,6 +27,8 @@
           else if (orig !== null) btn.setAttribute('tabindex', orig);
           btn.removeAttribute('data-ag-orig-tabindex');
         }
+        const ownerBox = findComposerBoxForNode(btn);
+        if (ownerBox) syncOfficialCtxExpandedState(ownerBox);
       });
     } catch (e) {}
   }
@@ -43,6 +45,8 @@
             btn.style.left = '';
             btn.style.top = '';
           }
+          const ownerBox = findComposerBoxForNode(btn);
+          if (ownerBox) ownerBox.removeAttribute('data-ag-ctx-open');
         } catch (e) {}
       });
     } catch (e) {}
@@ -160,6 +164,7 @@
       } catch (e) {}
     }
     activeMetricsObservers.clear();
+    officialCtxAttrObs = null;
     for (const rafId of activeMetricsRafs) {
       try {
         cancelAnimationFrame(rafId);
@@ -234,6 +239,9 @@
       document.querySelectorAll('[data-ag-pill-visible]').forEach((el) => {
         el.removeAttribute('data-ag-pill-visible');
         resetOfficialCtxAnchorStyle(el);
+      });
+      document.querySelectorAll('[data-ag-ctx-open]').forEach((el) => {
+        el.removeAttribute('data-ag-ctx-open');
       });
     } catch (e) {}
   }
@@ -1570,13 +1578,6 @@
     }
     if (t.closest('[data-tab-id], [data-side-panel-strip]')) {
       scheduleRouteCheck();
-      if (window.__ag_token_icon_style === 'monochrome' && typeof window.__ag_sync_mono_plugin_icons_fn === 'function') {
-        requestAnimationFrame(() => {
-          try {
-            window.__ag_sync_mono_plugin_icons_fn();
-          } catch (e) {}
-        });
-      }
     }
   };
   window.__ag_metrics_keydown_fn = (e) => {
